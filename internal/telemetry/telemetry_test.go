@@ -280,6 +280,67 @@ func TestWebhookNeverSendsWhenOptInDisabled(t *testing.T) {
 	}
 }
 
+func TestWebhookRejectsRedirectToNonHTTPS(t *testing.T) {
+	defaultTracker := NewTracker(newTestPaths(t), config.DesktopSettings{
+		WebhookEnabled: true,
+		WebhookURL:     "https://telemetry.example.com/ingest",
+	})
+	if defaultTracker.httpClient == nil || defaultTracker.httpClient.CheckRedirect == nil {
+		t.Fatal("expected default telemetry HTTP client to configure CheckRedirect")
+	}
+
+	var visited []string
+	var mu sync.Mutex
+	mockClient := newMockHTTPSClient(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		visited = append(visited, r.URL.String())
+		mu.Unlock()
+
+		switch r.URL.String() {
+		case "https://telemetry.example.com/to-http":
+			http.Redirect(w, r, "http://insecure.example.com/ingest", http.StatusFound)
+		case "https://telemetry.example.com/to-https":
+			http.Redirect(w, r, "https://redirected.example.com/ingest", http.StatusTemporaryRedirect)
+		case "https://redirected.example.com/ingest":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	})
+
+	downgradeTracker := NewTracker(newTestPaths(t), config.DesktopSettings{
+		WebhookEnabled: true,
+		WebhookURL:     "https://telemetry.example.com/to-http",
+	}, WithHTTPClient(mockClient))
+
+	if err := downgradeTracker.SendWebhook(t.Context(), Event{EventType: "clean", Feature: "TempFiles"}); err == nil {
+		t.Fatal("expected redirect from https:// to http:// to be rejected")
+	}
+	mu.Lock()
+	for _, u := range visited {
+		if strings.HasPrefix(u, "http://") {
+			mu.Unlock()
+			t.Fatalf("client followed disallowed http:// redirect: %v", visited)
+		}
+	}
+	visited = nil
+	mu.Unlock()
+
+	httpsTracker := NewTracker(newTestPaths(t), config.DesktopSettings{
+		WebhookEnabled: true,
+		WebhookURL:     "https://telemetry.example.com/to-https",
+	}, WithHTTPClient(mockClient))
+
+	if err := httpsTracker.SendWebhook(t.Context(), Event{EventType: "clean", Feature: "TempFiles"}); err != nil {
+		t.Fatalf("expected https:// -> https:// redirect to succeed, got %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(visited) != 2 || visited[1] != "https://redirected.example.com/ingest" {
+		t.Fatalf("expected redirect to https://redirected.example.com/ingest, got %v", visited)
+	}
+}
+
 func TestBuildGitHubIssueURLContainsSanitizedInfoOnly(t *testing.T) {
 	t.Setenv("USERPROFILE", `C:\Users\Nguyễn Văn A`)
 	host, _ := os.Hostname()

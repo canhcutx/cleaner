@@ -69,6 +69,9 @@ func (s *Server) handleAppInfo(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// ErrRelaunchInProgress indicates an elevated UAC relaunch is already underway or awaiting exit.
+var ErrRelaunchInProgress = errors.New("admin relaunch is already in progress")
+
 func (s *Server) handleRelaunchAdmin(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Tab string `json:"tab"`
@@ -94,12 +97,38 @@ func (s *Server) handleRelaunchAdmin(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	if s.jobs != nil {
+		if active := s.jobs.ActiveMutating(); active != nil {
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error":      "mutating_job_active",
+				"message":    "cannot relaunch as admin while a mutating job is running",
+				"active_job": active,
+			})
+			return
+		}
+	}
 	if s.relaunchAdmin == nil {
 		writeError(w, http.StatusInternalServerError, "relaunch_unavailable", "admin relaunch handler is not configured")
 		return
 	}
 
 	if err := s.relaunchAdmin(tab); err != nil {
+		if errors.Is(err, ErrRelaunchInProgress) {
+			writeError(w, http.StatusConflict, "relaunch_in_progress", err.Error())
+			return
+		}
+		if errors.Is(err, jobs.ErrMutatingJobActive) {
+			var active *jobs.JobSnapshot
+			if s.jobs != nil {
+				active = s.jobs.ActiveMutating()
+			}
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error":      "mutating_job_active",
+				"message":    err.Error(),
+				"active_job": active,
+			})
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "relaunch_failed", err.Error())
 		return
 	}
@@ -107,6 +136,9 @@ func (s *Server) handleRelaunchAdmin(w http.ResponseWriter, r *http.Request) {
 		"ok":  true,
 		"tab": tab,
 	})
+	if flusher, ok := w.(http.Flusher); ok {
+		flusher.Flush()
+	}
 }
 
 func isSafeTabSlug(tab string) bool {
@@ -145,9 +177,9 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, &next, true) {
 		return
 	}
-	if strings.TrimSpace(next.LastScheduledRun) == "" {
-		next.LastScheduledRun = prev.LastScheduledRun
-	}
+	// Unconditionally preserve the server-managed scheduler timestamp so a stale UI payload
+	// cannot overwrite a newer timestamp written by the background scheduler.
+	next.LastScheduledRun = prev.LastScheduledRun
 
 	validated, err := validateAndNormalizeSettings(next)
 	if err != nil {

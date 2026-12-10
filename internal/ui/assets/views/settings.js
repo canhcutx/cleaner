@@ -12,6 +12,7 @@ import {
   loadIssueURL,
   loadSecurityStatus,
   formatApiError,
+  isAdminRelaunchDisabled,
 } from '../api.js';
 
 let lastSettingsFetchAt = 0;
@@ -139,6 +140,7 @@ export function renderSettingsView(container, helpers) {
             ? el('button', {
                 type: 'button',
                 className: 'btn btn-warning-soft btn-sm',
+                disabled: isAdminRelaunchDisabled(),
                 on: { click: () => triggerAdminRelaunch('settings') },
               }, icon('lock', 13), el('span', { text: t('app.relaunch_admin') }))
             : el('span', { className: 'badge badge-warning', text: t('app.mode.admin') })

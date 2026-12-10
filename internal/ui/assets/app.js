@@ -11,6 +11,7 @@ import {
   saveSettings,
   loadWhitelist,
   relaunchAsAdmin,
+  isAdminRelaunchDisabled,
   syncActiveJobs,
   startStatusStream,
   stopStatusStream,
@@ -189,6 +190,9 @@ export function openConfirmModal({
 }
 
 export async function triggerAdminRelaunch(tab = store.currentTab) {
+  if (isAdminRelaunchDisabled()) {
+    return;
+  }
   try {
     showToast(t('app.relaunch_pending'), 'info', 4000);
     const res = await relaunchAsAdmin(tab);
@@ -337,7 +341,7 @@ function renderTopbar() {
       el('button', {
         type: 'button',
         className: 'btn btn-warning-soft btn-sm',
-        disabled: store.relaunchingAdmin,
+        disabled: isAdminRelaunchDisabled(),
         on: { click: () => triggerAdminRelaunch(store.currentTab) },
       },
         icon('lock', 13),

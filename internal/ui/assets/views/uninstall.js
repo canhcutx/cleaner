@@ -6,6 +6,7 @@ import {
   startUninstallJob,
   cancelJob,
   formatApiError,
+  isAdminRelaunchDisabled,
 } from '../api.js';
 
 function getFilteredAndSortedApps(st) {
@@ -56,6 +57,7 @@ export function renderUninstallView(container, helpers) {
         el('button', {
           type: 'button',
           className: 'btn btn-warning-soft btn-sm',
+          disabled: isAdminRelaunchDisabled(),
           on: { click: () => triggerAdminRelaunch('uninstall') },
         }, icon('lock', 13), el('span', { text: t('app.relaunch_admin') }))
       )
@@ -339,6 +341,7 @@ function renderUninstallResultCard(res, isDryRun, t, triggerAdminRelaunch) {
           el('button', {
             type: 'button',
             className: 'btn btn-warning-soft btn-sm',
+            disabled: isAdminRelaunchDisabled(),
             on: { click: () => triggerAdminRelaunch('uninstall') },
           }, icon('lock', 13), el('span', { text: t('app.relaunch_admin') }))
         )

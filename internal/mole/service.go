@@ -59,6 +59,20 @@ func (s *Service) verifyFile(absPath string) error {
 	return s.verifier.VerifyFile(absPath)
 }
 
+// verifyEngineScript verifies both the entry script and every manifest-tracked
+// script under engine/ so dot-sourced helpers cannot be tampered after startup.
+func (s *Service) verifyEngineScript(scriptPath string) error {
+	if err := s.verifyFile(scriptPath); err != nil {
+		return err
+	}
+	if s.verifier != nil {
+		if err := s.verifier.VerifyPrefix("engine/"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Service) resolveEngineDir() string {
 	candidates := []string{
 		s.paths.EngineDir,
@@ -100,7 +114,7 @@ func (s *Service) runPowerShellBridge(
 	out any,
 ) error {
 	scriptPath := s.bridgeScriptPath(bridgeName)
-	if err := s.verifyFile(scriptPath); err != nil {
+	if err := s.verifyEngineScript(scriptPath); err != nil {
 		return fmt.Errorf("verify bridge %s: %w", bridgeName, err)
 	}
 
@@ -163,9 +177,6 @@ func (s *Service) runBridgeWithItemsFile(
 	emit func(jobs.Event),
 	out any,
 ) (ran bool, err error) {
-	if err := s.verifyFile(s.bridgeScriptPath(bridgeName)); err != nil {
-		return false, fmt.Errorf("verify bridge %s: %w", bridgeName, err)
-	}
 	if len(items) == 0 {
 		return false, nil
 	}

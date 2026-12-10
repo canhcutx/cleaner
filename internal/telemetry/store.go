@@ -49,7 +49,11 @@ type Option func(*Tracker)
 func WithHTTPClient(client *http.Client) Option {
 	return func(t *Tracker) {
 		if client != nil {
-			t.httpClient = client
+			clone := *client
+			if clone.CheckRedirect == nil {
+				clone.CheckRedirect = webhookCheckRedirect
+			}
+			t.httpClient = &clone
 		}
 	}
 }
@@ -73,7 +77,8 @@ func NewTracker(paths config.Paths, settings config.DesktopSettings, opts ...Opt
 		settings:  settings,
 		buildInfo: config.GetBuildInfo(),
 		httpClient: &http.Client{
-			Timeout: 5 * time.Second,
+			Timeout:       5 * time.Second,
+			CheckRedirect: webhookCheckRedirect,
 		},
 	}
 	for _, opt := range opts {

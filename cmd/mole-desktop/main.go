@@ -177,7 +177,11 @@ type desktopShell struct {
 	wakeMsg           uint32
 	taskbarCreatedMsg uint32
 
-	elevateMu            sync.Mutex
+	elevating            atomic.Bool
+	elevateFn            func(exePath, tab string) error
+	wakeOtherFn          func() error
+	quitFn               func(promptIfMutating bool)
+	quitDelay            time.Duration
 	shutdownOnce         sync.Once
 	minimizeBalloonShown atomic.Bool
 	fallbackIcon         windows.Handle
@@ -428,20 +432,60 @@ func (a *desktopShell) currentSettings() config.DesktopSettings {
 }
 
 func (a *desktopShell) handleRelaunchAdmin(tab string) error {
-	a.elevateMu.Lock()
-	defer a.elevateMu.Unlock()
+	if a.jobMgr != nil && a.jobMgr.ActiveMutating() != nil {
+		return jobs.ErrMutatingJobActive
+	}
+	if !a.elevating.CompareAndSwap(false, true) {
+		return api.ErrRelaunchInProgress
+	}
 
-	a.guard.Release()
-	if err := relaunchAsAdmin(a.exePath, tab); err != nil {
-		_, _ = a.guard.Reacquire()
+	if a.guard != nil {
+		a.guard.Release()
+	}
+
+	elevate := a.elevateFn
+	if elevate == nil {
+		elevate = relaunchAsAdmin
+	}
+	if err := elevate(a.exePath, tab); err != nil {
+		reacquired := true
+		var rErr error
+		if a.guard != nil {
+			reacquired, rErr = a.guard.Reacquire()
+		}
+		if rErr != nil || !reacquired {
+			wake := a.wakeOtherFn
+			if wake == nil {
+				wake = func() error { return broadcastWakeWindow(0) }
+			}
+			_ = wake()
+			// Another instance now owns the mutex; keep elevating=true while exiting cleanly.
+			a.scheduleQuit(false)
+			return err
+		}
+		a.elevating.Store(false)
 		return err
 	}
 
-	// Give the HTTP handler a brief moment to flush the 200 OK JSON response before exiting.
-	time.AfterFunc(150*time.Millisecond, func() {
-		a.postQuit(false)
-	})
+	// Keep a.elevating set to true once elevation succeeds so rapid calls cannot re-trigger
+	// UAC during the 150ms shutdown window before postQuit terminates this process.
+	a.scheduleQuit(false)
 	return nil
+}
+
+func (a *desktopShell) scheduleQuit(promptIfMutating bool) {
+	delay := a.quitDelay
+	if delay <= 0 {
+		delay = 150 * time.Millisecond
+	}
+	quit := a.quitFn
+	if quit == nil {
+		quit = a.postQuit
+	}
+	// Give the HTTP handler a brief moment to flush the 200 OK JSON response before exiting.
+	time.AfterFunc(delay, func() {
+		quit(promptIfMutating)
+	})
 }
 
 func (a *desktopShell) postQuit(promptIfMutating bool) {

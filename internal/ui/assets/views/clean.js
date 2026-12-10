@@ -8,6 +8,7 @@ import {
   addWhitelistEntry,
   buildCleanSignature,
   formatApiError,
+  isAdminRelaunchDisabled,
 } from '../api.js';
 
 const STANDARD_CATEGORIES = ['user', 'browsers', 'apps_cache', 'dev', 'apps'];
@@ -194,6 +195,7 @@ export function renderCleanView(container, helpers, autoAction) {
             ? el('button', {
                 type: 'button',
                 className: 'btn btn-warning-soft btn-sm',
+                disabled: isAdminRelaunchDisabled(),
                 on: { click: () => triggerAdminRelaunch('clean') },
               }, icon('lock', 13), el('span', { text: t('app.relaunch_admin') }))
             : null

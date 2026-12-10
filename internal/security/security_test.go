@@ -174,6 +174,9 @@ func TestNewVerifierFromEmbeddedRespectsBuildMode(t *testing.T) {
 		if err := v.VerifyFile(filepath.Join(root, "engine", "missing.ps1")); err == nil {
 			t.Fatalf("expected dev build VerifyFile for missing file to fail")
 		}
+		if err := v.VerifyPrefix("engine/"); err != nil {
+			t.Fatalf("expected dev build VerifyPrefix('engine/') to succeed, got %v", err)
+		}
 	} else {
 		// In !dev builds with placeholder manifest.json ({"files":{}}), verification must reject empty manifest.
 		if err == nil || report.OK || report.DevBypass {
@@ -181,6 +184,88 @@ func TestNewVerifierFromEmbeddedRespectsBuildMode(t *testing.T) {
 		}
 		if err := v.VerifyFile(scriptPath); err == nil {
 			t.Fatalf("expected release build with empty manifest to reject VerifyFile")
+		}
+		if err := v.VerifyPrefix("engine/"); err == nil {
+			t.Fatalf("expected release build with empty manifest to reject VerifyPrefix")
+		}
+	}
+}
+
+func TestVerifierVerifyPrefix(t *testing.T) {
+	root := t.TempDir()
+	bridgeBytes := []byte("Write-Output 'bridge'\r\n")
+	baseBytes := []byte("function Get-MoleBase {}\r\n")
+	histBytes := []byte("Write-Output '{}'\r\n")
+	extraBytes := []byte("Write-Output 'extra'\r\n")
+
+	writeTestFile(t, root, "engine/bridge/clean_bridge.ps1", bridgeBytes)
+	basePath := writeTestFile(t, root, "engine/lib/core/base.ps1", baseBytes)
+	histPath := writeTestFile(t, root, "engine/bin/history.ps1", histBytes)
+	writeTestFile(t, root, "engine_extra/other.ps1", extraBytes)
+
+	manifest := Manifest{
+		Files: map[string]string{
+			"engine/bridge/clean_bridge.ps1": sha256Hex(bridgeBytes),
+			"engine/lib/core/base.ps1":       sha256Hex(baseBytes),
+			"engine/bin/history.ps1":         sha256Hex(histBytes),
+			"engine_extra/other.ps1":         sha256Hex(extraBytes),
+			"bin/missing.exe":                sha256Hex([]byte("missing-bin")),
+		},
+	}
+
+	v := NewVerifier(root, manifest)
+	// Prefix "engine/" ignores bin/missing.exe and verifies all engine/ scripts.
+	if err := v.VerifyPrefix("engine/"); err != nil {
+		t.Fatalf("VerifyPrefix('engine/') failed: %v", err)
+	}
+	if err := v.VerifyPrefix("bin/"); err == nil {
+		t.Fatal("expected VerifyPrefix('bin/') to fail on missing bin/missing.exe")
+	}
+
+	// Trailing slash in "engine/" must not match "engine_extra/other.ps1".
+	if err := os.Remove(filepath.Join(root, "engine_extra", "other.ps1")); err != nil {
+		t.Fatalf("remove engine_extra/other.ps1: %v", err)
+	}
+	if err := v.VerifyPrefix("engine/"); err != nil {
+		t.Fatalf("VerifyPrefix('engine/') unexpectedly checked sibling prefix engine_extra/: %v", err)
+	}
+
+	// 1-byte tamper in dot-sourced helper under engine/lib/ must fail VerifyPrefix.
+	tamperedBase := append([]byte(nil), baseBytes...)
+	tamperedBase[len(tamperedBase)-1] ^= 0x01
+	if err := os.WriteFile(basePath, tamperedBase, 0o644); err != nil {
+		t.Fatalf("tamper base.ps1: %v", err)
+	}
+	if err := v.VerifyPrefix("engine/"); err == nil {
+		t.Fatal("expected VerifyPrefix('engine/') to fail after 1-byte tamper of base.ps1")
+	}
+
+	// Restore base.ps1 and delete engine/bin/history.ps1 -> must fail VerifyPrefix.
+	if err := os.WriteFile(basePath, baseBytes, 0o644); err != nil {
+		t.Fatalf("restore base.ps1: %v", err)
+	}
+	if err := os.Remove(histPath); err != nil {
+		t.Fatalf("remove history.ps1: %v", err)
+	}
+	if err := v.VerifyPrefix("engine/"); err == nil {
+		t.Fatal("expected VerifyPrefix('engine/') to fail when history.ps1 is missing")
+	}
+
+	// Empty manifest and manifest lacking matching prefix must fail closed.
+	emptyV := NewVerifier(root, Manifest{})
+	if err := emptyV.VerifyPrefix("engine/"); err == nil {
+		t.Fatal("expected empty manifest VerifyPrefix('engine/') to fail closed")
+	}
+	binOnlyV := NewVerifier(root, Manifest{
+		Files: map[string]string{"bin/analyze.exe": sha256Hex([]byte("bin"))},
+	})
+	if err := binOnlyV.VerifyPrefix("engine/"); err == nil {
+		t.Fatal("expected manifest without engine/ entries to fail VerifyPrefix('engine/')")
+	}
+
+	for _, badPrefix := range []string{"", "   ", "/", "..", "../engine/", `C:\engine\`} {
+		if err := v.VerifyPrefix(badPrefix); err == nil {
+			t.Errorf("expected invalid prefix %q to fail VerifyPrefix", badPrefix)
 		}
 	}
 }

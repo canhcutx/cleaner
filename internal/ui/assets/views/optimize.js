@@ -6,6 +6,7 @@ import {
   startOptimizeJob,
   cancelJob,
   formatApiError,
+  isAdminRelaunchDisabled,
 } from '../api.js';
 
 const OPTIMIZE_TASKS = [
@@ -148,6 +149,7 @@ export function renderOptimizeView(container, helpers) {
               ? el('button', {
                   type: 'button',
                   className: 'btn btn-warning-soft btn-xs',
+                  disabled: isAdminRelaunchDisabled(),
                   on: { click: () => triggerAdminRelaunch('optimize') },
                 }, icon('lock', 12), el('span', { text: t('app.relaunch_admin') }))
               : null

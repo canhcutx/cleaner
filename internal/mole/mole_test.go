@@ -10,6 +10,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
 
 	"mole-desktop/internal/config"
 	"mole-desktop/internal/jobs"
@@ -126,6 +129,81 @@ func TestServiceRefusesExecutionOnIntegrityFailure(t *testing.T) {
 	}
 	if _, err := svc.PickFolder(ctx, "Select"); err == nil {
 		t.Fatal("PickFolder succeeded despite missing manifest hash")
+	}
+}
+
+func TestDotSourcedEngineScriptTamperBlocksPowerShellAndHistory(t *testing.T) {
+	appRoot := t.TempDir()
+	cleanBytes := []byte("# clean bridge\n")
+	histBytes := []byte("# history script\n")
+	baseBytes := []byte("# base helper\n")
+
+	mustWriteFile(t, filepath.Join(appRoot, "engine", "bridge", "clean_bridge.ps1"), string(cleanBytes))
+	mustWriteFile(t, filepath.Join(appRoot, "engine", "bin", "history.ps1"), string(histBytes))
+	basePath := filepath.Join(appRoot, "engine", "lib", "core", "base.ps1")
+	mustWriteFile(t, basePath, string(baseBytes))
+
+	paths := config.ResolvePaths(appRoot)
+	verifier := security.NewVerifier(appRoot, security.Manifest{
+		Files: map[string]string{
+			"engine/bridge/clean_bridge.ps1": sha256Hex(cleanBytes),
+			"engine/bin/history.ps1":         sha256Hex(histBytes),
+			"engine/lib/core/base.ps1":       sha256Hex(baseBytes),
+		},
+	})
+
+	svc := NewService(paths, verifier)
+	runnerCalls := 0
+	svc.runner = func(ctx context.Context, useJobObject bool, exe string, args []string, stdin []byte, env []string, onLine func(string)) ([]byte, []byte, int, error) {
+		runnerCalls++
+		if strings.Contains(strings.Join(args, " "), "clean_bridge.ps1") {
+			onLine(`@@MOLE_RESULT@@{"dry_run":true,"cancelled":false,"total_items":0,"total_bytes":0,"total_human":"0B","free_space":"100GB","categories":[]}`)
+			return nil, nil, 0, nil
+		}
+		return []byte(`{"limit":10,"sessions":[],"operations":[]}`), nil, 0, nil
+	}
+
+	ctx := context.Background()
+	if _, err := svc.Clean(ctx, CleanOptions{DryRun: true}, "", nil); err != nil {
+		t.Fatalf("Clean failed with valid engine files: %v", err)
+	}
+	if _, err := svc.History(ctx, 10); err != nil {
+		t.Fatalf("History failed with valid engine files: %v", err)
+	}
+	if runnerCalls != 2 {
+		t.Fatalf("runnerCalls = %d, want 2 before tampering", runnerCalls)
+	}
+
+	// Flip 1 byte in dot-sourced engine/lib/core/base.ps1 while leaving entry scripts intact.
+	tampered := append([]byte(nil), baseBytes...)
+	tampered[0] ^= 0x01
+	if err := os.WriteFile(basePath, tampered, 0o600); err != nil {
+		t.Fatalf("tamper base.ps1: %v", err)
+	}
+
+	runnerCalls = 0
+	if _, err := svc.Clean(ctx, CleanOptions{DryRun: true}, "", nil); err == nil {
+		t.Fatal("expected Clean to fail when dot-sourced engine/lib/core/base.ps1 is tampered")
+	}
+	if _, err := svc.History(ctx, 10); err == nil {
+		t.Fatal("expected History to fail when dot-sourced engine/lib/core/base.ps1 is tampered")
+	}
+	if runnerCalls != 0 {
+		t.Fatalf("PowerShell runner spawned %d times despite tampered dot-sourced script", runnerCalls)
+	}
+
+	// Removing dot-sourced base.ps1 must also block execution before spawning PowerShell.
+	if err := os.Remove(basePath); err != nil {
+		t.Fatalf("remove base.ps1: %v", err)
+	}
+	if _, err := svc.Clean(ctx, CleanOptions{DryRun: true}, "", nil); err == nil {
+		t.Fatal("expected Clean to fail when dot-sourced engine/lib/core/base.ps1 is missing")
+	}
+	if _, err := svc.History(ctx, 10); err == nil {
+		t.Fatal("expected History to fail when dot-sourced engine/lib/core/base.ps1 is missing")
+	}
+	if runnerCalls != 0 {
+		t.Fatalf("PowerShell runner spawned %d times despite missing dot-sourced script", runnerCalls)
 	}
 }
 
@@ -697,4 +775,76 @@ func mustWriteFile(t *testing.T, path, content string) {
 func sha256Hex(data []byte) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
+}
+
+func TestBuildExplorerCmdLine(t *testing.T) {
+	cases := []struct {
+		name        string
+		explorerExe string
+		absPath     string
+		wantCmdLine string
+		wantArg0    string
+		wantArg1    string
+	}{
+		{
+			name:        "path with spaces",
+			explorerExe: `C:\Windows\explorer.exe`,
+			absPath:     `C:\Program Files\Mole App\readme.txt`,
+			wantCmdLine: `C:\Windows\explorer.exe /select,"C:\Program Files\Mole App\readme.txt"`,
+			wantArg0:    `C:\Windows\explorer.exe`,
+			wantArg1:    `/select,C:\Program Files\Mole App\readme.txt`,
+		},
+		{
+			name:        "Vietnamese Unicode path with spaces",
+			explorerExe: `C:\Windows\explorer.exe`,
+			absPath:     `C:\Users\Nguyễn Văn A\Tài liệu\hợp đồng.pdf`,
+			wantCmdLine: `C:\Windows\explorer.exe /select,"C:\Users\Nguyễn Văn A\Tài liệu\hợp đồng.pdf"`,
+			wantArg0:    `C:\Windows\explorer.exe`,
+			wantArg1:    `/select,C:\Users\Nguyễn Văn A\Tài liệu\hợp đồng.pdf`,
+		},
+		{
+			name:        "drive root does not use /select,",
+			explorerExe: `C:\Windows\explorer.exe`,
+			absPath:     `D:\`,
+			wantCmdLine: `C:\Windows\explorer.exe D:\`,
+			wantArg0:    `C:\Windows\explorer.exe`,
+			wantArg1:    `D:\`,
+		},
+		{
+			name:        "explorerExe with spaces is quoted",
+			explorerExe: `C:\Custom Dir\explorer.exe`,
+			absPath:     `D:\Dự án\app.log`,
+			wantCmdLine: `"C:\Custom Dir\explorer.exe" /select,"D:\Dự án\app.log"`,
+			wantArg0:    `C:\Custom Dir\explorer.exe`,
+			wantArg1:    `/select,D:\Dự án\app.log`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := buildExplorerCmdLine(tc.explorerExe, tc.absPath)
+			if got != tc.wantCmdLine {
+				t.Fatalf("buildExplorerCmdLine(%q, %q) = %q, want %q", tc.explorerExe, tc.absPath, got, tc.wantCmdLine)
+			}
+
+			cmdPtr, err := windows.UTF16PtrFromString(got)
+			if err != nil {
+				t.Fatalf("UTF16PtrFromString: %v", err)
+			}
+			var argc int32
+			argv, err := windows.CommandLineToArgv(cmdPtr, &argc)
+			if err != nil {
+				t.Fatalf("CommandLineToArgv(%q): %v", got, err)
+			}
+			defer windows.LocalFree(windows.Handle(unsafe.Pointer(argv)))
+			if argc != 2 {
+				t.Fatalf("argc = %d, want 2 for %q", argc, got)
+			}
+			arg0 := windows.UTF16ToString(argv[0][:])
+			arg1 := windows.UTF16ToString(argv[1][:])
+			if arg0 != tc.wantArg0 || arg1 != tc.wantArg1 {
+				t.Fatalf("parsed args = (%q, %q), want (%q, %q)", arg0, arg1, tc.wantArg0, tc.wantArg1)
+			}
+		})
+	}
 }

@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"mole-desktop/internal/security"
 )
@@ -179,14 +180,46 @@ func (s *Service) RevealInExplorer(targetPath string) error {
 	return s.startExplorer(absPath)
 }
 
+func buildExplorerCmdLine(explorerExe, absPath string) string {
+	exe := strings.TrimSpace(explorerExe)
+	if exe == "" {
+		exe = "explorer.exe"
+	}
+	exePart := exe
+	if strings.ContainsAny(exe, " \t") && !strings.HasPrefix(exe, `"`) {
+		exePart = `"` + exe + `"`
+	}
+
+	cleanPath := strings.ReplaceAll(filepath.Clean(strings.TrimSpace(absPath)), `"`, "")
+	if isDriveRoot(cleanPath) {
+		return exePart + " " + cleanPath
+	}
+	// Explorer parses /select, itself and rejects an argument wrapped as "/select,<path>",
+	// so quotes are placed solely around the target path in CmdLine.
+	return fmt.Sprintf(`%s /select,"%s"`, exePart, cleanPath)
+}
+
+func isDriveRoot(p string) bool {
+	return len(p) == 3 &&
+		((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) &&
+		p[1] == ':' &&
+		(p[2] == '\\' || p[2] == '/')
+}
+
 func defaultRevealInExplorer(absPath string) error {
 	explorerExe := "explorer.exe"
 	if windir := strings.TrimSpace(os.Getenv("WINDIR")); windir != "" {
 		explorerExe = filepath.Join(windir, "explorer.exe")
 	}
-	arg := "/select," + absPath
-	if len(absPath) == 3 && absPath[1] == ':' && absPath[2] == '\\' {
-		arg = absPath
+	cmd := exec.Command(explorerExe)
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		CmdLine: buildExplorerCmdLine(explorerExe, absPath),
 	}
-	return exec.Command(explorerExe, arg).Start()
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() {
+		_ = cmd.Wait()
+	}()
+	return nil
 }

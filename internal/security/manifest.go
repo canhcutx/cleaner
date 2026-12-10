@@ -149,6 +149,47 @@ func (v *Verifier) VerifyFile(absPath string) error {
 	return nil
 }
 
+// VerifyPrefix checks every manifest entry whose normalized forward-slash key starts
+// with relPrefix, respecting the same dev-mode bypass semantics as VerifyFile and VerifyAll.
+func (v *Verifier) VerifyPrefix(relPrefix string) error {
+	if v == nil {
+		return errors.New("integrity verifier is nil")
+	}
+	normPrefix, err := normalizeManifestPrefix(relPrefix)
+	if err != nil {
+		return err
+	}
+	if v.allowDevBypass {
+		return nil
+	}
+	if len(v.entries) == 0 {
+		return errors.New("integrity manifest contains no tracked files")
+	}
+
+	prefixLookup := lookupManifestKey(normPrefix)
+	matched := 0
+	for _, entry := range v.entries {
+		if entry.err != nil {
+			rawLookup := lookupManifestKey(strings.ReplaceAll(strings.TrimSpace(entry.key), "\\", "/"))
+			if strings.HasPrefix(rawLookup, prefixLookup) {
+				return fmt.Errorf("invalid manifest entry %q: %w", entry.key, entry.err)
+			}
+			continue
+		}
+		if !strings.HasPrefix(lookupManifestKey(entry.key), prefixLookup) {
+			continue
+		}
+		matched++
+		if err := v.checkEntry(entry); err != nil {
+			return err
+		}
+	}
+	if matched == 0 {
+		return fmt.Errorf("integrity manifest contains no tracked files under prefix %q", normPrefix)
+	}
+	return nil
+}
+
 // VerifyAll verifies every file listed in the manifest against the files under appRoot.
 func (v *Verifier) VerifyAll() (IntegrityReport, error) {
 	if v.allowDevBypass {
@@ -172,29 +213,12 @@ func (v *Verifier) VerifyAll() (IntegrityReport, error) {
 	}
 
 	for _, entry := range v.entries {
-		if entry.err != nil {
-			report.Mismatched = append(report.Mismatched, entry.key)
-			continue
-		}
-
-		target := filepath.Join(v.appRoot, filepath.FromSlash(entry.key))
-		rel, err := filepath.Rel(v.appRoot, target)
-		if err != nil || isEscapingRelPath(rel) {
-			report.Mismatched = append(report.Mismatched, entry.key)
-			continue
-		}
-
-		actualHash, err := hashFileSHA256(target)
-		if err != nil {
+		if err := v.checkEntry(entry); err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				report.Missing = append(report.Missing, entry.key)
 			} else {
 				report.Mismatched = append(report.Mismatched, entry.key)
 			}
-			continue
-		}
-		if actualHash != entry.hash {
-			report.Mismatched = append(report.Mismatched, entry.key)
 		}
 	}
 
@@ -209,6 +233,40 @@ func (v *Verifier) VerifyAll() (IntegrityReport, error) {
 		len(report.Missing),
 		len(report.Mismatched),
 	)
+}
+
+func (v *Verifier) checkEntry(entry manifestEntry) error {
+	if entry.err != nil {
+		return fmt.Errorf("invalid manifest entry %q: %w", entry.key, entry.err)
+	}
+
+	target := filepath.Join(v.appRoot, filepath.FromSlash(entry.key))
+	rel, err := filepath.Rel(v.appRoot, target)
+	if err != nil || isEscapingRelPath(rel) {
+		return fmt.Errorf("manifest entry %q escapes application root %q", entry.key, v.appRoot)
+	}
+
+	actualHash, err := hashFileSHA256(target)
+	if err != nil {
+		return fmt.Errorf("hash %q: %w", entry.key, err)
+	}
+	if actualHash != entry.hash {
+		return fmt.Errorf("integrity mismatch for %q: got %s, want %s", entry.key, actualHash, entry.hash)
+	}
+	return nil
+}
+
+func normalizeManifestPrefix(raw string) (string, error) {
+	trimmed := strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")
+	hadSlash := strings.HasSuffix(trimmed, "/")
+	cleaned, err := normalizeManifestKey(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("invalid manifest prefix %q: %w", raw, err)
+	}
+	if hadSlash && !strings.HasSuffix(cleaned, "/") {
+		cleaned += "/"
+	}
+	return cleaned, nil
 }
 
 func normalizeManifestKey(raw string) (string, error) {

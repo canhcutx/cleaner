@@ -1,13 +1,19 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unsafe"
 
+	"golang.org/x/sys/windows"
+
+	"mole-desktop/internal/api"
 	"mole-desktop/internal/config"
 	"mole-desktop/internal/scheduler"
 	"mole-desktop/internal/security"
@@ -251,4 +257,192 @@ func TestNotifyIconDataABISize(t *testing.T) {
 			t.Fatalf("notifyIconDataW size on amd64 = %d, want 976", got)
 		}
 	}
+}
+
+func TestHandleRelaunchAdminConcurrencyAndReacquire(t *testing.T) {
+	t.Run("concurrent and rapid calls rejected while elevating and during quit window", func(t *testing.T) {
+		mutexName := fmt.Sprintf(`Local\MoleDesktop_RelaunchTest_Conc_%d`, time.Now().UnixNano())
+		guard, acquired, err := acquireSingleInstance(mutexName, 0)
+		if err != nil || !acquired {
+			t.Fatalf("acquireSingleInstance failed: acquired=%v err=%v", acquired, err)
+		}
+		defer guard.Release()
+
+		elevateStarted := make(chan struct{})
+		releaseElevate := make(chan struct{})
+		quitCh := make(chan bool, 4)
+		var elevateCalls atomic.Int32
+
+		app := &desktopShell{
+			guard:     guard,
+			quitDelay: 20 * time.Millisecond,
+			elevateFn: func(exePath, tab string) error {
+				elevateCalls.Add(1)
+				close(elevateStarted)
+				<-releaseElevate
+				return nil
+			},
+			quitFn: func(prompt bool) {
+				quitCh <- prompt
+			},
+		}
+
+		firstErrCh := make(chan error, 1)
+		go func() {
+			firstErrCh <- app.handleRelaunchAdmin("clean")
+		}()
+
+		<-elevateStarted
+
+		// Concurrent call while UAC prompt is active must fail fast without calling elevateFn again.
+		if err := app.handleRelaunchAdmin("optimize"); !errors.Is(err, api.ErrRelaunchInProgress) {
+			close(releaseElevate)
+			t.Fatalf("concurrent handleRelaunchAdmin err=%v, want api.ErrRelaunchInProgress", err)
+		}
+
+		close(releaseElevate)
+		if err := <-firstErrCh; err != nil {
+			t.Fatalf("first handleRelaunchAdmin failed: %v", err)
+		}
+		if !app.elevating.Load() {
+			t.Fatal("expected elevating to stay true after successful relaunch during quit window")
+		}
+
+		// Rapid second call during the shutdown window must also be rejected.
+		if err := app.handleRelaunchAdmin("clean"); !errors.Is(err, api.ErrRelaunchInProgress) {
+			t.Fatalf("rapid second handleRelaunchAdmin err=%v, want api.ErrRelaunchInProgress", err)
+		}
+		if got := elevateCalls.Load(); got != 1 {
+			t.Fatalf("elevateFn called %d times, want 1", got)
+		}
+
+		select {
+		case prompt := <-quitCh:
+			if prompt {
+				t.Fatal("expected postQuit(false) after admin relaunch")
+			}
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for scheduled quit after admin relaunch")
+		}
+	})
+
+	t.Run("UAC cancel resets elevating and reacquires mutex when free", func(t *testing.T) {
+		mutexName := fmt.Sprintf(`Local\MoleDesktop_RelaunchTest_Cancel_%d`, time.Now().UnixNano())
+		guard, acquired, err := acquireSingleInstance(mutexName, 0)
+		if err != nil || !acquired {
+			t.Fatalf("acquireSingleInstance failed: acquired=%v err=%v", acquired, err)
+		}
+		defer guard.Release()
+
+		var wakeCalled atomic.Bool
+		var quitCalled atomic.Bool
+		var failNext atomic.Bool
+		failNext.Store(true)
+
+		app := &desktopShell{
+			guard:     guard,
+			quitDelay: 10 * time.Millisecond,
+			elevateFn: func(exePath, tab string) error {
+				// Mutex must be released while elevateFn runs so child process could take it.
+				probe, ok, err := acquireSingleInstance(mutexName, 0)
+				if err != nil || !ok {
+					t.Fatalf("expected mutex to be released during elevateFn, ok=%v err=%v", ok, err)
+				}
+				probe.Release()
+				if failNext.Load() {
+					return windows.ERROR_CANCELLED
+				}
+				return nil
+			},
+			wakeOtherFn: func() error {
+				wakeCalled.Store(true)
+				return nil
+			},
+			quitFn: func(prompt bool) {
+				quitCalled.Store(true)
+			},
+		}
+
+		if err := app.handleRelaunchAdmin("clean"); !errors.Is(err, windows.ERROR_CANCELLED) {
+			t.Fatalf("expected ERROR_CANCELLED, got %v", err)
+		}
+		if app.elevating.Load() {
+			t.Fatal("expected elevating to reset to false after UAC cancel")
+		}
+		if wakeCalled.Load() || quitCalled.Load() {
+			t.Fatalf("unexpected wake=%v quit=%v when mutex was reacquired", wakeCalled.Load(), quitCalled.Load())
+		}
+
+		// Verify mutex is actually held again by this instance.
+		other, ok, err := acquireSingleInstance(mutexName, 0)
+		if err != nil {
+			t.Fatalf("probe mutex after reacquire: %v", err)
+		}
+		if ok {
+			other.Release()
+			t.Fatal("expected single-instance mutex to be reacquired after UAC cancel")
+		}
+
+		// Subsequent retry must succeed now that elevating was reset.
+		failNext.Store(false)
+		if err := app.handleRelaunchAdmin("optimize"); err != nil {
+			t.Fatalf("retry handleRelaunchAdmin after UAC cancel failed: %v", err)
+		}
+	})
+
+	t.Run("UAC cancel when another instance took mutex wakes other and quits", func(t *testing.T) {
+		mutexName := fmt.Sprintf(`Local\MoleDesktop_RelaunchTest_Lost_%d`, time.Now().UnixNano())
+		guard, acquired, err := acquireSingleInstance(mutexName, 0)
+		if err != nil || !acquired {
+			t.Fatalf("acquireSingleInstance failed: acquired=%v err=%v", acquired, err)
+		}
+		defer guard.Release()
+
+		var competitor *SingleInstanceGuard
+		var compMu sync.Mutex
+		defer func() {
+			compMu.Lock()
+			if competitor != nil {
+				competitor.Release()
+			}
+			compMu.Unlock()
+		}()
+
+		var wakeCalled atomic.Bool
+		quitDone := make(chan struct{})
+
+		app := &desktopShell{
+			guard:     guard,
+			quitDelay: 15 * time.Millisecond,
+			elevateFn: func(exePath, tab string) error {
+				other, ok, err := acquireSingleInstance(mutexName, 0)
+				if err != nil || !ok {
+					t.Fatalf("competitor failed to acquire mutex while UAC open: ok=%v err=%v", ok, err)
+				}
+				compMu.Lock()
+				competitor = other
+				compMu.Unlock()
+				return windows.ERROR_CANCELLED
+			},
+			wakeOtherFn: func() error {
+				wakeCalled.Store(true)
+				return nil
+			},
+			quitFn: func(prompt bool) {
+				close(quitDone)
+			},
+		}
+
+		if err := app.handleRelaunchAdmin("clean"); !errors.Is(err, windows.ERROR_CANCELLED) {
+			t.Fatalf("expected ERROR_CANCELLED, got %v", err)
+		}
+		if !wakeCalled.Load() {
+			t.Fatal("expected wakeOtherFn to be called when mutex reacquire fails")
+		}
+		select {
+		case <-quitDone:
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for clean quit when mutex reacquire failed")
+		}
+	})
 }

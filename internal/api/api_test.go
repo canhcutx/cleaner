@@ -1278,3 +1278,125 @@ func TestConcurrentWhitelistEditAndPathCheck(t *testing.T) {
 	}()
 	wg.Wait()
 }
+
+func TestRelaunchAdminRejectedDuringMutatingJob(t *testing.T) {
+	env := newTestEnv(t, false, "")
+	tok := env.server.Token()
+	hdr := map[string]string{"X-Mole-Token": tok}
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	snap, err := env.jobs.Start("clean", jobs.KindMutating, func(ctx context.Context, cancelFile string, emit func(jobs.Event)) (any, error) {
+		close(started)
+		<-release
+		return nil, nil
+	})
+	if err != nil {
+		t.Fatalf("start mutating job: %v", err)
+	}
+	<-started
+
+	recConflict := doRequest(t, env.server, http.MethodPost, "/api/app/relaunch-admin", map[string]string{"tab": "clean"}, hdr)
+	if recConflict.Code != http.StatusConflict {
+		close(release)
+		t.Fatalf("relaunch-admin during mutating job status=%d, want 409; body=%s", recConflict.Code, recConflict.Body.String())
+	}
+	conflictMap := decodeJSONMap(t, recConflict)
+	if conflictMap["error"] != "mutating_job_active" {
+		close(release)
+		t.Fatalf("expected error=mutating_job_active, got %v", conflictMap)
+	}
+	if conflictMap["active_job"] == nil {
+		close(release)
+		t.Fatalf("expected active_job in 409 response, got %v", conflictMap)
+	}
+	if len(env.relaunchTabs) != 0 {
+		close(release)
+		t.Fatalf("relaunchAdmin callback invoked despite active mutating job: %v", env.relaunchTabs)
+	}
+
+	close(release)
+	waitJobDone(t, env.jobs, snap.ID)
+
+	recOK := doRequest(t, env.server, http.MethodPost, "/api/app/relaunch-admin", map[string]string{"tab": "clean"}, hdr)
+	if recOK.Code != http.StatusOK {
+		t.Fatalf("relaunch-admin after job completion status=%d, want 200; body=%s", recOK.Code, recOK.Body.String())
+	}
+	if len(env.relaunchTabs) != 1 || env.relaunchTabs[0] != "clean" {
+		t.Fatalf("expected relaunchTabs=[clean], got %v", env.relaunchTabs)
+	}
+
+	// Verify ErrRelaunchInProgress maps to 409 Conflict relaunch_in_progress.
+	inProgressEnv := newTestEnv(t, false, "")
+	srv, err := api.NewServer(api.Deps{
+		Paths:     inProgressEnv.paths,
+		BuildInfo: config.BuildInfo{Version: "1.0.0"},
+		Verifier:  inProgressEnv.verifier,
+		Jobs:      inProgressEnv.jobs,
+		Mole:      inProgressEnv.mole,
+		RelaunchAdmin: func(tab string) error {
+			return api.ErrRelaunchInProgress
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	recBusy := doRequest(t, srv, http.MethodPost, "/api/app/relaunch-admin", map[string]string{"tab": "optimize"}, map[string]string{
+		"X-Mole-Token": srv.Token(),
+	})
+	if recBusy.Code != http.StatusConflict {
+		t.Fatalf("ErrRelaunchInProgress status=%d, want 409; body=%s", recBusy.Code, recBusy.Body.String())
+	}
+	if m := decodeJSONMap(t, recBusy); m["error"] != "relaunch_in_progress" {
+		t.Fatalf("expected error=relaunch_in_progress, got %v", m)
+	}
+}
+
+func TestPutSettingsPreservesLastScheduledRun(t *testing.T) {
+	env := newTestEnv(t, false, "")
+	tok := env.server.Token()
+	hdr := map[string]string{"X-Mole-Token": tok}
+
+	const newerTimestamp = "2026-12-10T10:00:00Z"
+	initial := config.DefaultSettings()
+	initial.LastScheduledRun = newerTimestamp
+	if err := config.SaveSettings(env.paths.DesktopJSON, initial); err != nil {
+		t.Fatalf("SaveSettings: %v", err)
+	}
+
+	// Send stale non-empty timestamp from an out-of-date UI store snapshot.
+	stalePayload := initial
+	stalePayload.Theme = "light"
+	stalePayload.LastScheduledRun = "2026-12-01T08:00:00Z"
+
+	rec := doRequest(t, env.server, http.MethodPut, "/api/settings", stalePayload, hdr)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/settings status=%d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	var updated config.DesktopSettings
+	if err := json.Unmarshal(rec.Body.Bytes(), &updated); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if updated.Theme != "light" {
+		t.Fatalf("expected theme=light, got %q", updated.Theme)
+	}
+	if updated.LastScheduledRun != newerTimestamp {
+		t.Fatalf("LastScheduledRun overwritten: got %q, want %q", updated.LastScheduledRun, newerTimestamp)
+	}
+
+	// Also verify empty last_scheduled_run in payload preserves the persisted timestamp.
+	emptyPayload := updated
+	emptyPayload.Language = "en"
+	emptyPayload.LastScheduledRun = ""
+	recEmpty := doRequest(t, env.server, http.MethodPut, "/api/settings", emptyPayload, hdr)
+	if recEmpty.Code != http.StatusOK {
+		t.Fatalf("PUT /api/settings (empty timestamp) status=%d, want 200", recEmpty.Code)
+	}
+	persisted, err := config.LoadSettings(env.paths.DesktopJSON)
+	if err != nil {
+		t.Fatalf("LoadSettings: %v", err)
+	}
+	if persisted.Language != "en" || persisted.LastScheduledRun != newerTimestamp {
+		t.Fatalf("persisted settings = %+v, want Language=en LastScheduledRun=%q", persisted, newerTimestamp)
+	}
+}

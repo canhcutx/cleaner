@@ -19,7 +19,7 @@ const (
 // after verifying the script's SHA-256 digest.
 func (s *Service) History(ctx context.Context, limit int) (json.RawMessage, error) {
 	historyScript := filepath.Join(s.resolveEngineDir(), "bin", "history.ps1")
-	if err := s.verifyFile(historyScript); err != nil {
+	if err := s.verifyEngineScript(historyScript); err != nil {
 		return nil, fmt.Errorf("verify history script: %w", err)
 	}
 

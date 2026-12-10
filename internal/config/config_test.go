@@ -138,6 +138,22 @@ func TestSettingsRoundTripAtomic(t *testing.T) {
 	}
 }
 
+func TestLoadSettingsStripsUTF8BOM(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "desktop.json")
+	payload := append([]byte{0xEF, 0xBB, 0xBF}, []byte(`{"language":"en","theme":"light","schedule_enabled":true,"schedule_time":"08:15"}`)...)
+	if err := os.WriteFile(path, payload, 0o600); err != nil {
+		t.Fatalf("WriteFile desktop.json with BOM: %v", err)
+	}
+
+	got, err := LoadSettings(path)
+	if err != nil {
+		t.Fatalf("LoadSettings failed on UTF-8 BOM file: %v", err)
+	}
+	if got.Language != "en" || got.Theme != "light" || !got.ScheduleEnabled || got.ScheduleTime != "08:15" {
+		t.Fatalf("unexpected decoded settings from BOM JSON: %+v", got)
+	}
+}
+
 func TestWhitelistRoundTripUnicodeBOM(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "mole", "whitelist.txt")
 	input := []string{

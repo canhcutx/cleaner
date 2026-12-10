@@ -353,17 +353,30 @@ export async function saveSettings(partial) {
   return store.settings;
 }
 
+export function isAdminRelaunchDisabled() {
+  return Boolean(store.activeMutatingJob) || Boolean(store.relaunchingAdmin);
+}
+
 export async function relaunchAsAdmin(tab = store.currentTab) {
+  if (isAdminRelaunchDisabled()) {
+    return null;
+  }
   store.relaunchingAdmin = true;
   notify();
   try {
-    return await fetchJSON('/api/app/relaunch-admin', {
+    const res = await fetchJSON('/api/app/relaunch-admin', {
       method: 'POST',
       body: { tab },
     });
-  } finally {
+    if (res?.already_admin) {
+      store.relaunchingAdmin = false;
+      notify();
+    }
+    return res;
+  } catch (err) {
     store.relaunchingAdmin = false;
     notify();
+    throw err;
   }
 }
 

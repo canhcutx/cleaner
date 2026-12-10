@@ -49,6 +49,16 @@ func isValidHTTPSWebhookURL(rawURL string) bool {
 	return strings.EqualFold(u.Scheme, "https") && u.Host != ""
 }
 
+func webhookCheckRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("webhook stopped after 10 redirects")
+	}
+	if req == nil || req.URL == nil || !isValidHTTPSWebhookURL(req.URL.String()) {
+		return errors.New("webhook redirect target must be a valid https:// URL")
+	}
+	return nil
+}
+
 func (t *Tracker) sendEventHTTP(ctx context.Context, webhookURL string, ev Event) error {
 	body, err := json.Marshal(webhookPayload{
 		AppVersion: t.buildInfo.Version,
