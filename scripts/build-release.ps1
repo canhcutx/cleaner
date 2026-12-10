@@ -30,7 +30,10 @@ $binStageDir = Join-Path $stageDir "bin"
 $engineStageDir = Join-Path $stageDir "engine"
 
 function Ensure-DirOnPath {
-    param([string]$Dir)
+    param(
+        [string]$Dir,
+        [switch]$Prepend
+    )
     if ([string]::IsNullOrWhiteSpace($Dir) -or -not (Test-Path -LiteralPath $Dir -PathType Container)) {
         return
     }
@@ -40,7 +43,12 @@ function Ensure-DirOnPath {
             return
         }
     }
-    $env:PATH = "$Dir;$env:PATH"
+    if ($Prepend) {
+        $env:PATH = "$Dir;$env:PATH"
+    }
+    else {
+        $env:PATH = "$env:PATH;$Dir"
+    }
 }
 
 function Resolve-ToolPath {
@@ -102,19 +110,21 @@ function Get-FileSha256LowerHex {
     }
 }
 
-# Ensure Go, Git (used by garble -tiny linker patching), and Go user bin tools are reachable even in minimal shells.
-Ensure-DirOnPath -Dir "C:\Program Files\Go\bin"
-Ensure-DirOnPath -Dir "C:\Program Files\Git\cmd"
+# Resolve active Go first (preserving CI setup-go on PATH) and append fallback tool dirs without shadowing it.
+$goExe = Resolve-ToolPath -Name "go" -FallbackPaths @("C:\Program Files\Go\bin\go.exe")
+Ensure-DirOnPath -Dir (Split-Path -Parent $goExe) -Prepend
+$env:GOTOOLCHAIN = "local"
+
 $userGoBin = Join-Path $env:USERPROFILE "go\bin"
 Ensure-DirOnPath -Dir $userGoBin
-
-$goExe = Resolve-ToolPath -Name "go" -FallbackPaths @("C:\Program Files\Go\bin\go.exe")
-Ensure-DirOnPath -Dir (Split-Path -Parent $goExe)
+Ensure-DirOnPath -Dir "C:\Program Files\Git\cmd"
 
 $goPath = (& $goExe env GOPATH).Trim()
 if (-not [string]::IsNullOrWhiteSpace($goPath)) {
     Ensure-DirOnPath -Dir (Join-Path $goPath "bin")
 }
+
+Write-Host "[TOOL] go: $goExe ($((& $goExe version).Trim()))"
 
 $garbleExe = $null
 if (-not $Dev) {
