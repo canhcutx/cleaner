@@ -333,7 +333,13 @@ export function buildJobProgressCard(job, logs, t, onCancel) {
           el('span', { text: job.error })
         )
       : null,
-    el('div', { className: 'log-box' },
+    el('div', {
+      className: 'log-box',
+      dataset: {
+        logKey: job?.id || 'log',
+        logCount: String((logs || []).length),
+      },
+    },
       ...(logs || []).map((ev) => {
         const ts = ev.timestamp ? formatTimestamp(ev.timestamp, 'en').split(', ').pop() : '';
         return el('div', { className: 'log-line' },

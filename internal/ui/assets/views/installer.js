@@ -83,7 +83,9 @@ export function renderInstallerView(container, helpers) {
   const scanLog = buildJobProgressCard(st.scanJob, st.scanLogs, t, (id) => {
     cancelJob(id).catch((err) => showToast(formatApiError(err), 'danger'));
   });
-  if (scanLog && isScanning) container.appendChild(scanLog);
+  if (scanLog && st.scanJob && (isScanning || st.scanJob.state === 'failed' || st.scanJob.error)) {
+    container.appendChild(scanLog);
+  }
 
   const remLog = buildJobProgressCard(st.removeJob, st.removeLogs, t, (id) => {
     cancelJob(id).catch((err) => showToast(formatApiError(err), 'danger'));
@@ -110,12 +112,14 @@ export function renderInstallerView(container, helpers) {
   }
 
   if (!scan) {
-    container.appendChild(
-      el('div', { className: 'card empty-state' },
-        icon('installer', 28),
-        el('div', { text: t('installer.initial_hint') })
-      )
-    );
+    if (!st.scanJob || (st.scanJob.state !== 'running' && st.scanJob.state !== 'failed' && !st.scanJob.error)) {
+      container.appendChild(
+        el('div', { className: 'card empty-state' },
+          icon('installer', 28),
+          el('div', { text: t('installer.initial_hint') })
+        )
+      );
+    }
     return;
   }
 

@@ -62,11 +62,21 @@ export function renderOptimizeView(container, helpers) {
     });
   };
 
-  const activeResult = st.lastRunResult || st.previewResult;
+  const orderedResults = st.lastResultKind === 'preview'
+    ? [
+        { res: st.previewResult, key: 'preview' },
+        { res: st.lastRunResult, key: 'run' },
+      ].filter((item) => Boolean(item.res))
+    : [
+        { res: st.lastRunResult, key: 'run' },
+        { res: st.previewResult, key: 'preview' },
+      ].filter((item) => Boolean(item.res));
 
-  // Health summary banner if available from latest Optimize run
-  if (activeResult?.health) {
-    const h = activeResult.health;
+  const healthBannerResult = orderedResults.find((item) => Boolean(item.res?.health))?.res || null;
+
+  // Health summary banner if available from latest Optimize run or preview
+  if (healthBannerResult?.health) {
+    const h = healthBannerResult.health;
     container.appendChild(
       el('div', { className: 'notice notice-info' },
         el('div', { className: 'notice-main' },
@@ -153,87 +163,98 @@ export function renderOptimizeView(container, helpers) {
   });
   if (logCard) container.appendChild(logCard);
 
-  // Task Results + Startup Programs Viewer
-  if (activeResult) {
-    const tasks = Array.isArray(activeResult.tasks) ? activeResult.tasks : [];
-    const startups = Array.isArray(activeResult.startup_programs) ? activeResult.startup_programs : [];
+  // Render both run and preview results (most recent first) so neither hides the other.
+  for (const entry of orderedResults) {
+    container.appendChild(renderOptimizeResultCard(entry.res, entry.key, st, t));
+  }
+}
 
-    container.appendChild(
-      el('div', { className: 'card' },
-        el('div', { className: 'card-header' },
-          el('div', null,
-            el('div', { className: 'toolbar-group' },
-              el('h3', { className: 'card-title', text: t('title.optimize') }),
-              activeResult.dry_run ? el('span', { className: 'badge badge-info', text: t('common.dry_run_badge') }) : null,
-              activeResult.cancelled ? el('span', { className: 'badge badge-warning', text: t('common.cancelled_remaining') }) : null
-            ),
-            el('div', {
-              className: 'card-subtitle',
-              text: t('optimize.summary_stats', {
-                applied: activeResult.optimizations_applied ?? 0,
-                found: activeResult.issues_found ?? 0,
-                fixed: activeResult.issues_fixed ?? 0,
-              }),
-            })
-          ),
-          startups.length > 0
-            ? el('button', {
-                type: 'button',
-                className: 'btn btn-sm',
-                text: t('optimize.startup_toggle', { count: startups.length }),
-                on: { click: () => { st.showStartup = !st.showStartup; notify(); } },
-              })
-            : null
+function renderOptimizeResultCard(res, kindKey, st, t) {
+  const tasks = Array.isArray(res.tasks) ? res.tasks : [];
+  const startups = Array.isArray(res.startup_programs) ? res.startup_programs : [];
+  const showStartup = Boolean(st.showStartup?.[kindKey]);
+
+  return el('div', { className: 'card' },
+    el('div', { className: 'card-header' },
+      el('div', null,
+        el('div', { className: 'toolbar-group' },
+          el('h3', { className: 'card-title', text: t('title.optimize') }),
+          res.dry_run ? el('span', { className: 'badge badge-info', text: t('common.dry_run_badge') }) : null,
+          res.cancelled ? el('span', { className: 'badge badge-warning', text: t('common.cancelled_remaining') }) : null
         ),
-        el('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } },
-          ...tasks.map((tk) => {
-            const cls =
-              tk.status === 'completed' ? 'badge-success' :
-              tk.status === 'dry_run' ? 'badge-info' :
-              tk.status === 'warning' || tk.status === 'admin_required' ? 'badge-warning' :
-              tk.status === 'failed' ? 'badge-danger' : '';
-            const statusText = tk.status === 'cancelled_remaining'
-              ? t('common.cancelled_remaining')
-              : t(`optimize.status.${tk.status}`);
-            return el('div', { className: 'path-row' },
-              el('div', { style: { minWidth: '0', flex: '1' } },
-                el('div', { style: { fontWeight: '600' }, text: t(`optimize.task.${tk.id}`) }),
-                tk.detail ? el('div', { className: 'text-secondary', style: { fontSize: '12px' }, text: tk.detail }) : null
-              ),
-              el('span', { className: `badge ${cls}`, text: statusText })
-            );
+        el('div', {
+          className: 'card-subtitle',
+          text: t('optimize.summary_stats', {
+            applied: res.optimizations_applied ?? 0,
+            found: res.issues_found ?? 0,
+            fixed: res.issues_fixed ?? 0,
+          }),
+        })
+      ),
+      startups.length > 0
+        ? el('button', {
+            type: 'button',
+            className: 'btn btn-sm',
+            text: t('optimize.startup_toggle', { count: startups.length }),
+            on: {
+              click: () => {
+                if (!st.showStartup || typeof st.showStartup !== 'object') {
+                  st.showStartup = { preview: false, run: false };
+                }
+                st.showStartup[kindKey] = !showStartup;
+                notify();
+              },
+            },
           })
-        ),
-        st.showStartup && startups.length > 0
-          ? el('div', { className: 'table-wrap', style: { marginTop: '14px' } },
-              el('table', { className: 'data-table' },
-                el('thead', null,
-                  el('tr', null,
-                    el('th', { text: t('optimize.startup_name') }),
-                    el('th', { text: t('optimize.startup_loc') }),
-                    el('th', { text: t('optimize.startup_state') }),
-                    el('th', { text: t('optimize.startup_cmd') })
-                  )
-                ),
-                el('tbody', null,
-                  ...startups.map((sp) =>
-                    el('tr', null,
-                      el('td', { style: { fontWeight: '600' }, text: sp.name || '—' }),
-                      el('td', null, el('span', { className: 'badge', text: sp.location || '—' })),
-                      el('td', null,
-                        el('span', {
-                          className: `badge ${sp.enabled ? 'badge-success' : ''}`,
-                          text: sp.enabled ? t('optimize.startup_enabled') : t('optimize.startup_disabled'),
-                        })
-                      ),
-                      el('td', null, el('div', { className: 'mono text-secondary truncate', title: sp.command || '', text: sp.command || '—' }))
-                    )
-                  )
+        : null
+    ),
+    el('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } },
+      ...tasks.map((tk) => {
+        const cls =
+          tk.status === 'completed' ? 'badge-success' :
+          tk.status === 'dry_run' ? 'badge-info' :
+          tk.status === 'warning' || tk.status === 'admin_required' ? 'badge-warning' :
+          tk.status === 'failed' ? 'badge-danger' : '';
+        const statusText = tk.status === 'cancelled_remaining'
+          ? t('common.cancelled_remaining')
+          : t(`optimize.status.${tk.status}`);
+        return el('div', { className: 'path-row' },
+          el('div', { style: { minWidth: '0', flex: '1' } },
+            el('div', { style: { fontWeight: '600' }, text: t(`optimize.task.${tk.id}`) }),
+            tk.detail ? el('div', { className: 'text-secondary', style: { fontSize: '12px' }, text: tk.detail }) : null
+          ),
+          el('span', { className: `badge ${cls}`, text: statusText })
+        );
+      })
+    ),
+    showStartup && startups.length > 0
+      ? el('div', { className: 'table-wrap', style: { marginTop: '14px' } },
+          el('table', { className: 'data-table' },
+            el('thead', null,
+              el('tr', null,
+                el('th', { text: t('optimize.startup_name') }),
+                el('th', { text: t('optimize.startup_loc') }),
+                el('th', { text: t('optimize.startup_state') }),
+                el('th', { text: t('optimize.startup_cmd') })
+              )
+            ),
+            el('tbody', null,
+              ...startups.map((sp) =>
+                el('tr', null,
+                  el('td', { style: { fontWeight: '600' }, text: sp.name || '—' }),
+                  el('td', null, el('span', { className: 'badge', text: sp.location || '—' })),
+                  el('td', null,
+                    el('span', {
+                      className: `badge ${sp.enabled ? 'badge-success' : ''}`,
+                      text: sp.enabled ? t('optimize.startup_enabled') : t('optimize.startup_disabled'),
+                    })
+                  ),
+                  el('td', null, el('div', { className: 'mono text-secondary truncate', title: sp.command || '', text: sp.command || '—' }))
                 )
               )
             )
-          : null
-      )
-    );
-  }
+          )
+        )
+      : null
+  );
 }

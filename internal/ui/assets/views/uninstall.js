@@ -1,13 +1,36 @@
-import { el, buildJobProgressCard } from '../dom.js';
+import { clear, el, buildJobProgressCard } from '../dom.js';
 import { icon } from '../icons.js';
 import {
   store,
-  notify,
   listUninstallApps,
   startUninstallJob,
   cancelJob,
   formatApiError,
 } from '../api.js';
+
+function getFilteredAndSortedApps(st) {
+  const query = st.search.trim().toLowerCase();
+  const filtered = st.apps.filter((app) => {
+    if (st.filterSource !== 'all' && app.source !== st.filterSource) return false;
+    if (!query) return true;
+    const hay = `${app.name || ''} ${app.publisher || ''} ${app.path || ''} ${app.id || ''}`.toLowerCase();
+    return hay.includes(query);
+  });
+
+  filtered.sort((a, b) => {
+    if (st.sortBy === 'name_asc') return String(a.name || '').localeCompare(String(b.name || ''));
+    if (st.sortBy === 'name_desc') return String(b.name || '').localeCompare(String(a.name || ''));
+    const sa = a.size_bytes === null || a.size_bytes === undefined ? -1 : Number(a.size_bytes);
+    const sb = b.size_bytes === null || b.size_bytes === undefined ? -1 : Number(b.size_bytes);
+    if (st.sortBy === 'size_asc') {
+      if (sa < 0 && sb >= 0) return 1;
+      if (sb < 0 && sa >= 0) return -1;
+      return sa - sb;
+    }
+    return sb - sa;
+  });
+  return filtered;
+}
 
 export function renderUninstallView(container, helpers) {
   const { t, showToast, openConfirmModal, triggerAdminRelaunch } = helpers;
@@ -39,42 +62,22 @@ export function renderUninstallView(container, helpers) {
     );
   }
 
-  // Filter & Sort apps
-  const query = st.search.trim().toLowerCase();
-  const filtered = st.apps.filter((app) => {
-    if (st.filterSource !== 'all' && app.source !== st.filterSource) return false;
-    if (!query) return true;
-    const hay = `${app.name || ''} ${app.publisher || ''} ${app.path || ''} ${app.id || ''}`.toLowerCase();
-    return hay.includes(query);
-  });
-
-  filtered.sort((a, b) => {
-    if (st.sortBy === 'name_asc') return String(a.name || '').localeCompare(String(b.name || ''));
-    if (st.sortBy === 'name_desc') return String(b.name || '').localeCompare(String(a.name || ''));
-    const sa = a.size_bytes === null || a.size_bytes === undefined ? -1 : Number(a.size_bytes);
-    const sb = b.size_bytes === null || b.size_bytes === undefined ? -1 : Number(b.size_bytes);
-    if (st.sortBy === 'size_asc') {
-      if (sa < 0 && sb >= 0) return 1;
-      if (sb < 0 && sa >= 0) return -1;
-      return sa - sb;
-    }
-    return sb - sa;
-  });
-
-  const selectedApps = st.apps.filter((a) => st.selectedKeys.has(a.key));
-  const selectedKeys = selectedApps.map((a) => a.key);
+  const getSelectedApps = () => st.apps.filter((a) => st.selectedKeys.has(a.key));
 
   const runPreview = async () => {
-    if (selectedKeys.length === 0) return;
+    const keys = getSelectedApps().map((a) => a.key);
+    if (keys.length === 0) return;
     try {
-      await startUninstallJob(selectedKeys, true);
+      await startUninstallJob(keys, true);
     } catch (err) {
       showToast(formatApiError(err), 'danger');
     }
   };
 
   const confirmUninstall = () => {
+    const selectedApps = getSelectedApps();
     if (selectedApps.length === 0) return;
+    const keys = selectedApps.map((a) => a.key);
     openConfirmModal({
       title: t('uninstall.confirm_title', { count: selectedApps.length }),
       warning: t('uninstall.confirm_warning'),
@@ -87,7 +90,7 @@ export function renderUninstallView(container, helpers) {
       confirmText: t('uninstall.btn_run', { count: selectedApps.length }),
       onConfirm: async () => {
         try {
-          await startUninstallJob(selectedKeys, false);
+          await startUninstallJob(keys, false);
         } catch (err) {
           showToast(formatApiError(err), 'danger');
         }
@@ -95,7 +98,128 @@ export function renderUninstallView(container, helpers) {
     });
   };
 
-  // Toolbar Card
+  const previewBtn = el('button', {
+    type: 'button',
+    className: 'btn',
+    on: { click: runPreview },
+  }, el('span', { text: t('uninstall.btn_preview') }));
+
+  const runBtnLabel = el('span');
+  const runBtn = el('button', {
+    type: 'button',
+    className: 'btn btn-danger',
+    on: { click: confirmUninstall },
+  }, runBtnLabel);
+
+  const syncToolbarButtons = () => {
+    const count = getSelectedApps().length;
+    previewBtn.disabled = count === 0 || isRunning;
+    runBtn.disabled = count === 0 || isRunning || mutatingBusy;
+    runBtnLabel.textContent = t('uninstall.btn_run', { count });
+  };
+
+  const appsCardHost = el('div');
+
+  const renderAppsListIntoHost = () => {
+    clear(appsCardHost);
+    if (st.loading && st.apps.length === 0) {
+      appsCardHost.appendChild(
+        el('div', { className: 'card empty-state' },
+          el('span', { className: 'spinner' }),
+          el('div', { text: t('common.loading') })
+        )
+      );
+      return;
+    }
+
+    if (st.error) {
+      appsCardHost.appendChild(
+        el('div', { className: 'notice notice-danger' }, el('span', { text: st.error }))
+      );
+    }
+
+    const filtered = getFilteredAndSortedApps(st);
+    appsCardHost.appendChild(
+      el('div', { className: 'card' },
+        el('div', { className: 'card-header' },
+          el('span', { className: 'text-secondary', text: `${filtered.length} / ${st.apps.length}` }),
+          st.selectedKeys.size > 0
+            ? el('button', {
+                type: 'button',
+                className: 'btn btn-sm',
+                text: t('common.deselect_all'),
+                on: {
+                  click: () => {
+                    st.selectedKeys.clear();
+                    syncToolbarButtons();
+                    renderAppsListIntoHost();
+                  },
+                },
+              })
+            : null
+        ),
+        filtered.length === 0
+          ? el('div', { className: 'empty-state', text: t('common.empty') })
+          : el('div', { className: 'table-wrap' },
+              el('table', { className: 'data-table' },
+                el('thead', null,
+                  el('tr', null,
+                    el('th', { style: { width: '36px' } }),
+                    el('th', { text: t('uninstall.col_app') }),
+                    el('th', { text: t('uninstall.col_source') }),
+                    el('th', { className: 'text-right', text: t('uninstall.col_size') }),
+                    el('th', { text: t('uninstall.col_method') })
+                  )
+                ),
+                el('tbody', null,
+                  ...filtered.map((app) => {
+                    const checked = st.selectedKeys.has(app.key);
+                    return el('tr', null,
+                      el('td', null,
+                        el('input', {
+                          type: 'checkbox',
+                          checked,
+                          disabled: isRunning,
+                          ariaLabel: app.name,
+                          on: {
+                            change: (e) => {
+                              if (e.target.checked) st.selectedKeys.add(app.key);
+                              else st.selectedKeys.delete(app.key);
+                              syncToolbarButtons();
+                              renderAppsListIntoHost();
+                            },
+                          },
+                        })
+                      ),
+                      el('td', null,
+                        el('div', { style: { fontWeight: '600' }, text: app.name }),
+                        el('div', {
+                          className: 'text-muted',
+                          style: { fontSize: '11.5px' },
+                          text: [app.publisher, app.version ? `v${app.version}` : ''].filter(Boolean).join(' · '),
+                        }),
+                        app.path ? el('div', { className: 'mono text-muted truncate', title: app.path, text: app.path }) : null
+                      ),
+                      el('td', null,
+                        el('span', {
+                          className: `badge ${app.source === 'WindowsStore' ? 'badge-info' : ''}`,
+                          text: app.source === 'WindowsStore' ? 'Store' : 'Desktop',
+                        })
+                      ),
+                      el('td', { className: 'mono text-right', text: app.size || t('common.unknown') }),
+                      el('td', null,
+                        el('div', { className: 'mono text-secondary truncate', style: { maxWidth: '280px' }, title: app.uninstall_method || '', text: app.uninstall_method || '—' })
+                      )
+                    );
+                  })
+                )
+              )
+            )
+      )
+    );
+  };
+
+  // Toolbar Card (kept mounted across search typing so Vietnamese IME composition is never interrupted)
   container.appendChild(
     el('div', { className: 'card' },
       el('div', { className: 'toolbar' },
@@ -110,14 +234,19 @@ export function renderUninstallView(container, helpers) {
             on: {
               input: (e) => {
                 st.search = e.target.value;
-                notify();
+                renderAppsListIntoHost();
               },
             },
           }),
           el('select', {
             className: 'select',
             value: st.filterSource,
-            on: { change: (e) => { st.filterSource = e.target.value; notify(); } },
+            on: {
+              change: (e) => {
+                st.filterSource = e.target.value;
+                renderAppsListIntoHost();
+              },
+            },
           },
             el('option', { value: 'all', text: t('uninstall.filter_all'), selected: st.filterSource === 'all' }),
             el('option', { value: 'Registry', text: t('uninstall.filter_registry'), selected: st.filterSource === 'Registry' }),
@@ -126,7 +255,12 @@ export function renderUninstallView(container, helpers) {
           el('select', {
             className: 'select',
             value: st.sortBy,
-            on: { change: (e) => { st.sortBy = e.target.value; notify(); } },
+            on: {
+              change: (e) => {
+                st.sortBy = e.target.value;
+                renderAppsListIntoHost();
+              },
+            },
           },
             el('option', { value: 'size_desc', text: t('uninstall.sort_size_desc'), selected: st.sortBy === 'size_desc' }),
             el('option', { value: 'size_asc', text: t('uninstall.sort_size_asc'), selected: st.sortBy === 'size_asc' }),
@@ -143,22 +277,14 @@ export function renderUninstallView(container, helpers) {
               click: () => listUninstallApps(true).catch((err) => showToast(formatApiError(err), 'danger')),
             },
           }, icon('refresh', 14), el('span', { text: t('common.rescan') })),
-          el('button', {
-            type: 'button',
-            className: 'btn',
-            disabled: selectedKeys.length === 0 || isRunning,
-            on: { click: runPreview },
-          }, el('span', { text: t('uninstall.btn_preview') })),
-          el('button', {
-            type: 'button',
-            className: 'btn btn-danger',
-            disabled: selectedKeys.length === 0 || isRunning || mutatingBusy,
-            on: { click: confirmUninstall },
-          }, el('span', { text: t('uninstall.btn_run', { count: selectedKeys.length }) }))
+          previewBtn,
+          runBtn
         )
       )
     )
   );
+
+  syncToolbarButtons();
 
   // Live SSE progress
   const logCard = buildJobProgressCard(job, st.logs, t, (id) => {
@@ -174,94 +300,8 @@ export function renderUninstallView(container, helpers) {
     container.appendChild(renderUninstallResultCard(st.previewResult, true, t, triggerAdminRelaunch));
   }
 
-  // Apps Table
-  if (st.loading && st.apps.length === 0) {
-    container.appendChild(
-      el('div', { className: 'card empty-state' },
-        el('span', { className: 'spinner' }),
-        el('div', { text: t('common.loading') })
-      )
-    );
-    return;
-  }
-
-  if (st.error) {
-    container.appendChild(
-      el('div', { className: 'notice notice-danger' }, el('span', { text: st.error }))
-    );
-  }
-
-  container.appendChild(
-    el('div', { className: 'card' },
-      el('div', { className: 'card-header' },
-        el('span', { className: 'text-secondary', text: `${filtered.length} / ${st.apps.length}` }),
-        st.selectedKeys.size > 0
-          ? el('button', {
-              type: 'button',
-              className: 'btn btn-sm',
-              text: t('common.deselect_all'),
-              on: { click: () => { st.selectedKeys.clear(); notify(); } },
-            })
-          : null
-      ),
-      filtered.length === 0
-        ? el('div', { className: 'empty-state', text: t('common.empty') })
-        : el('div', { className: 'table-wrap' },
-            el('table', { className: 'data-table' },
-              el('thead', null,
-                el('tr', null,
-                  el('th', { style: { width: '36px' } }),
-                  el('th', { text: t('uninstall.col_app') }),
-                  el('th', { text: t('uninstall.col_source') }),
-                  el('th', { className: 'text-right', text: t('uninstall.col_size') }),
-                  el('th', { text: t('uninstall.col_method') })
-                )
-              ),
-              el('tbody', null,
-                ...filtered.map((app) => {
-                  const checked = st.selectedKeys.has(app.key);
-                  return el('tr', null,
-                    el('td', null,
-                      el('input', {
-                        type: 'checkbox',
-                        checked,
-                        disabled: isRunning,
-                        ariaLabel: app.name,
-                        on: {
-                          change: (e) => {
-                            if (e.target.checked) st.selectedKeys.add(app.key);
-                            else st.selectedKeys.delete(app.key);
-                            notify();
-                          },
-                        },
-                      })
-                    ),
-                    el('td', null,
-                      el('div', { style: { fontWeight: '600' }, text: app.name }),
-                      el('div', {
-                        className: 'text-muted',
-                        style: { fontSize: '11.5px' },
-                        text: [app.publisher, app.version ? `v${app.version}` : ''].filter(Boolean).join(' · '),
-                      }),
-                      app.path ? el('div', { className: 'mono text-muted truncate', title: app.path, text: app.path }) : null
-                    ),
-                    el('td', null,
-                      el('span', {
-                        className: `badge ${app.source === 'WindowsStore' ? 'badge-info' : ''}`,
-                        text: app.source === 'WindowsStore' ? 'Store' : 'Desktop',
-                      })
-                    ),
-                    el('td', { className: 'mono text-right', text: app.size || t('common.unknown') }),
-                    el('td', null,
-                      el('div', { className: 'mono text-secondary truncate', style: { maxWidth: '280px' }, title: app.uninstall_method || '', text: app.uninstall_method || '—' })
-                    )
-                  );
-                })
-              )
-            )
-          )
-    )
-  );
+  renderAppsListIntoHost();
+  container.appendChild(appsCardHost);
 }
 
 function renderUninstallResultCard(res, isDryRun, t, triggerAdminRelaunch) {

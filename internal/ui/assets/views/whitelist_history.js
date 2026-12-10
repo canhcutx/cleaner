@@ -1,4 +1,4 @@
-import { el } from '../dom.js';
+import { clear, el } from '../dom.js';
 import { icon } from '../icons.js';
 import {
   store,
@@ -180,14 +180,16 @@ function renderHistorySection(container, t, showToast) {
 
   const commands = Array.from(new Set(operations.map((op) => op.command).filter(Boolean)));
   const actions = Array.from(new Set(operations.map((op) => op.action).filter(Boolean)));
-  const query = hs.search.trim().toLowerCase();
 
-  const filteredOps = operations.filter((op) => {
-    if (hs.filterCommand !== 'all' && op.command !== hs.filterCommand) return false;
-    if (hs.filterAction !== 'all' && op.action !== hs.filterAction) return false;
-    if (!query) return true;
-    return `${op.path || ''} ${op.detail || ''} ${op.command || ''}`.toLowerCase().includes(query);
-  });
+  const filterOpsList = () => {
+    const query = hs.search.trim().toLowerCase();
+    return operations.filter((op) => {
+      if (hs.filterCommand !== 'all' && op.command !== hs.filterCommand) return false;
+      if (hs.filterAction !== 'all' && op.action !== hs.filterAction) return false;
+      if (!query) return true;
+      return `${op.path || ''} ${op.detail || ''} ${op.command || ''}`.toLowerCase().includes(query);
+    });
+  };
 
   container.appendChild(
     el('div', { className: 'card' },
@@ -251,17 +253,63 @@ function renderHistorySection(container, t, showToast) {
     );
   }
 
-  // Filterable Operations Table
+  // Filterable Operations Table (incremental updates preserve IME composition on hist-search)
+  const opsTitleEl = el('h3', { className: 'card-title' });
+  const opsTableHost = el('div');
+
+  const updateFilteredOpsView = () => {
+    const filteredOps = filterOpsList();
+    opsTitleEl.textContent = t('wl_hist.hist_ops', { count: filteredOps.length });
+    clear(opsTableHost);
+    if (filteredOps.length === 0) {
+      opsTableHost.appendChild(el('div', { className: 'empty-state', text: t('wl_hist.hist_empty') }));
+      return;
+    }
+    opsTableHost.appendChild(
+      el('div', { className: 'table-wrap' },
+        el('table', { className: 'data-table' },
+          el('thead', null,
+            el('tr', null,
+              el('th', { text: t('wl_hist.col_time') }),
+              el('th', { text: t('wl_hist.col_cmd') }),
+              el('th', { text: t('wl_hist.col_action') }),
+              el('th', { text: t('wl_hist.col_path') }),
+              el('th', { text: t('wl_hist.col_detail') })
+            )
+          ),
+          el('tbody', null,
+            ...filteredOps.map((op) =>
+              el('tr', null,
+                el('td', { className: 'mono', style: { whiteSpace: 'nowrap' }, text: op.timestamp || '—' }),
+                el('td', null, el('span', { className: 'badge', text: op.command || '—' })),
+                el('td', null, el('span', { className: `badge ${actionBadgeClass(op.action)}`, text: op.action || '—' })),
+                el('td', null, el('div', { className: 'mono truncate', title: op.path || '', text: op.path || '—' })),
+                el('td', { className: 'text-secondary', text: op.detail || '—' })
+              )
+            )
+          )
+        )
+      )
+    );
+  };
+
+  updateFilteredOpsView();
+
   container.appendChild(
     el('div', { className: 'card' },
       el('div', { className: 'card-header' },
-        el('h3', { className: 'card-title', text: t('wl_hist.hist_ops', { count: filteredOps.length }) }),
+        opsTitleEl,
         el('div', { className: 'toolbar-group' },
           el('select', {
             className: 'select',
             value: hs.filterCommand,
             ariaLabel: t('wl_hist.hist_filter_cmd'),
-            on: { change: (e) => { hs.filterCommand = e.target.value; notify(); } },
+            on: {
+              change: (e) => {
+                hs.filterCommand = e.target.value;
+                updateFilteredOpsView();
+              },
+            },
           },
             el('option', { value: 'all', text: `${t('wl_hist.hist_filter_cmd')}: ${t('common.all')}`, selected: hs.filterCommand === 'all' }),
             ...commands.map((c) => el('option', { value: c, text: c, selected: hs.filterCommand === c }))
@@ -270,7 +318,12 @@ function renderHistorySection(container, t, showToast) {
             className: 'select',
             value: hs.filterAction,
             ariaLabel: t('wl_hist.hist_filter_action'),
-            on: { change: (e) => { hs.filterAction = e.target.value; notify(); } },
+            on: {
+              change: (e) => {
+                hs.filterAction = e.target.value;
+                updateFilteredOpsView();
+              },
+            },
           },
             el('option', { value: 'all', text: `${t('wl_hist.hist_filter_action')}: ${t('common.all')}`, selected: hs.filterAction === 'all' }),
             ...actions.map((a) => el('option', { value: a, text: a, selected: hs.filterAction === a }))
@@ -281,36 +334,16 @@ function renderHistorySection(container, t, showToast) {
             placeholder: t('wl_hist.hist_search'),
             value: hs.search,
             dataset: { focusKey: 'hist-search' },
-            on: { input: (e) => { hs.search = e.target.value; notify(); } },
+            on: {
+              input: (e) => {
+                hs.search = e.target.value;
+                updateFilteredOpsView();
+              },
+            },
           })
         )
       ),
-      filteredOps.length === 0
-        ? el('div', { className: 'empty-state', text: t('wl_hist.hist_empty') })
-        : el('div', { className: 'table-wrap' },
-            el('table', { className: 'data-table' },
-              el('thead', null,
-                el('tr', null,
-                  el('th', { text: t('wl_hist.col_time') }),
-                  el('th', { text: t('wl_hist.col_cmd') }),
-                  el('th', { text: t('wl_hist.col_action') }),
-                  el('th', { text: t('wl_hist.col_path') }),
-                  el('th', { text: t('wl_hist.col_detail') })
-                )
-              ),
-              el('tbody', null,
-                ...filteredOps.map((op) =>
-                  el('tr', null,
-                    el('td', { className: 'mono', style: { whiteSpace: 'nowrap' }, text: op.timestamp || '—' }),
-                    el('td', null, el('span', { className: 'badge', text: op.command || '—' })),
-                    el('td', null, el('span', { className: `badge ${actionBadgeClass(op.action)}`, text: op.action || '—' })),
-                    el('td', null, el('div', { className: 'mono truncate', title: op.path || '', text: op.path || '—' })),
-                    el('td', { className: 'text-secondary', text: op.detail || '—' })
-                  )
-                )
-              )
-            )
-          )
+      opsTableHost
     )
   );
 }

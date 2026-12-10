@@ -146,7 +146,8 @@ export const store = {
     logs: [],
     previewResult: null,
     lastRunResult: null,
-    showStartup: false,
+    lastResultKind: null,
+    showStartup: { preview: false, run: false },
   },
   purge: {
     configuredPaths: [],
@@ -606,11 +607,23 @@ const activeJobStreams = new Map();
 export async function syncActiveJobs() {
   try {
     const data = await fetchJSON('/api/jobs/active');
-    store.activeMutatingJob = data?.active_mutating || null;
-    if (store.activeMutatingJob) {
-      attachJobStream(store.activeMutatingJob);
+    const prev = store.activeMutatingJob;
+    const next = data?.active_mutating || null;
+    if (next) {
+      const sameStream =
+        prev &&
+        prev.id === next.id &&
+        prev.state === next.state &&
+        Boolean(prev.cancel_requested) === Boolean(next.cancel_requested) &&
+        activeJobStreams.has(next.id);
+      if (!sameStream) {
+        attachJobStream(next);
+        notify();
+      }
+    } else if (prev !== null) {
+      store.activeMutatingJob = null;
+      notify();
     }
-    notify();
   } catch {
     // Ignore transient polling failures
   }
@@ -768,8 +781,10 @@ function applyJobSnapshotToStore(snap, meta = {}) {
       if (isTerminal && snap.result) {
         if (snap.result.dry_run || meta.dryRun) {
           store.optimize.previewResult = snap.result;
+          store.optimize.lastResultKind = 'preview';
         } else {
           store.optimize.lastRunResult = snap.result;
+          store.optimize.lastResultKind = 'run';
         }
       }
       break;

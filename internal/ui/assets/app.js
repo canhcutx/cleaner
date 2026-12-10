@@ -448,6 +448,17 @@ function renderActiveView() {
   const selStart = activeEl && typeof activeEl.selectionStart === 'number' ? activeEl.selectionStart : null;
   const selEnd = activeEl && typeof activeEl.selectionEnd === 'number' ? activeEl.selectionEnd : null;
 
+  const prevLogBoxes = new Map();
+  for (const box of contentHost.querySelectorAll('.log-box')) {
+    const key = box.dataset?.logKey || 'log';
+    const atBottom = box.scrollHeight - box.clientHeight - box.scrollTop <= 12;
+    prevLogBoxes.set(key, {
+      logCount: Number(box.dataset?.logCount || 0),
+      wasAtBottom: atBottom,
+      scrollTop: box.scrollTop,
+    });
+  }
+
   clear(contentHost);
   const container = el('div', { className: 'view-container' });
   contentHost.appendChild(container);
@@ -465,6 +476,16 @@ function renderActiveView() {
   renderer(container, activeViewHelpers, actionToPass);
 
   contentHost.scrollTop = prevScroll;
+  for (const box of contentHost.querySelectorAll('.log-box')) {
+    const key = box.dataset?.logKey || 'log';
+    const nextCount = Number(box.dataset?.logCount || 0);
+    const prev = prevLogBoxes.get(key);
+    if (!prev || nextCount > prev.logCount || prev.wasAtBottom) {
+      box.scrollTop = box.scrollHeight;
+    } else {
+      box.scrollTop = prev.scrollTop;
+    }
+  }
   if (focusKey) {
     const escaped = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(focusKey) : focusKey.replace(/"/g, '\\"');
     const nextEl = contentHost.querySelector(`[data-focus-key="${escaped}"]`);

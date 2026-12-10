@@ -271,6 +271,59 @@ func TestSafetyDefaultsPresentInUIModules(t *testing.T) {
 	}
 }
 
+func TestUIRegressionGuardsForIMEOptimizeAndScanFailures(t *testing.T) {
+	readAsset := func(rel string) string {
+		b, err := fs.ReadFile(ui.Assets, rel)
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		return string(b)
+	}
+
+	// 1. Uninstall & History search inputs must update locally without triggering full-view notify() on input.
+	uninst := readAsset("views/uninstall.js")
+	if !strings.Contains(uninst, "renderAppsListIntoHost") {
+		t.Errorf("uninstall.js should incrementally re-render apps list container without tearing down search input")
+	}
+	if regexp.MustCompile(`focusKey:\s*'uninstall-search'[\s\S]{0,200}notify\(`).MatchString(uninst) {
+		t.Errorf("uninstall.js must not call notify() inside uninstall-search input handler")
+	}
+
+	wlHist := readAsset("views/whitelist_history.js")
+	if !strings.Contains(wlHist, "updateFilteredOpsView") {
+		t.Errorf("whitelist_history.js should incrementally re-render operations table without tearing down search input")
+	}
+	if regexp.MustCompile(`focusKey:\s*'hist-search'[\s\S]{0,200}notify\(`).MatchString(wlHist) {
+		t.Errorf("whitelist_history.js must not call notify() inside hist-search input handler")
+	}
+
+	// 2. Optimize view must render both previewResult and lastRunResult without hiding Dry-Run after real run.
+	opt := readAsset("views/optimize.js")
+	if strings.Contains(opt, "st.lastRunResult || st.previewResult") {
+		t.Errorf("optimize.js must not shadow previewResult with lastRunResult")
+	}
+	if !strings.Contains(opt, "st.previewResult") || !strings.Contains(opt, "st.lastRunResult") {
+		t.Errorf("optimize.js must render both previewResult and lastRunResult")
+	}
+
+	// 3. Purge & Installer must show failed scan job error cards when scanJob fails.
+	for _, rel := range []string{"views/purge.js", "views/installer.js"} {
+		src := readAsset(rel)
+		if strings.Contains(src, "if (scanLog && isScanning)") {
+			t.Errorf("%s must not hide scanLog when scanJob transitions to failed", rel)
+		}
+		if !strings.Contains(src, "st.scanJob.state === 'failed'") {
+			t.Errorf("%s must display scanLog when scanJob.state === 'failed'", rel)
+		}
+	}
+
+	// 4. app.js must auto-scroll .log-box to bottom on render.
+	appSrc := readAsset("app.js")
+	if !strings.Contains(appSrc, ".log-box") || !strings.Contains(appSrc, "scrollHeight") {
+		t.Errorf("app.js must auto-scroll .log-box elements using scrollHeight")
+	}
+}
+
 func TestAllStaticI18nCallsExistInDictionaries(t *testing.T) {
 	viBytes, err := fs.ReadFile(ui.Assets, "i18n/vi.js")
 	if err != nil {
