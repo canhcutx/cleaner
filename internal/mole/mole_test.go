@@ -643,6 +643,47 @@ $vn = 'C:\Users\Nguy' + [char]0x1EC5 + 'n V' + [char]0x0103 + 'n A\T' + [char]0x
 	}
 }
 
+func TestUninstallAppsDryRunOption(t *testing.T) {
+	appRoot := t.TempDir()
+	bridgePath := filepath.Join(appRoot, "engine", "bridge", "uninstall_bridge.ps1")
+	mustWriteFile(t, bridgePath, "# uninstall")
+	mustWriteFile(t, filepath.Join(appRoot, "engine", "lib", "core", "base.ps1"), "# base")
+
+	paths := config.ResolvePaths(appRoot)
+	verifier := security.NewVerifier(appRoot, security.Manifest{
+		Files: map[string]string{
+			"engine/bridge/uninstall_bridge.ps1": sha256Hex([]byte("# uninstall")),
+		},
+	})
+	svc := NewService(paths, verifier)
+
+	var gotArgs []string
+	var gotUseJobObject bool
+	svc.runner = func(ctx context.Context, useJobObject bool, exe string, args []string, stdin []byte, env []string, onLine func(string)) ([]byte, []byte, int, error) {
+		gotUseJobObject = useJobObject
+		gotArgs = append([]string(nil), args...)
+		onLine(`@@MOLE_RESULT@@{"cancelled":false,"success_count":0,"partial_count":0,"remaining_count":0,"fail_count":0,"apps":[{"key":"registry:HKCU\\Foo","name":"Foo","status":"dry_run","app_uninstalled":false,"detail":"MSI silent"}]}`)
+		return nil, nil, 0, nil
+	}
+
+	res, err := svc.UninstallAppsWithOptions(context.Background(), UninstallOptions{
+		Keys:   []string{`registry:HKCU\Foo`},
+		DryRun: true,
+	}, "", nil)
+	if err != nil {
+		t.Fatalf("UninstallAppsWithOptions dry-run failed: %v", err)
+	}
+	if !gotUseJobObject {
+		t.Fatal("expected dry-run uninstall to enable Win32 Job Object containment")
+	}
+	if !strings.Contains(strings.Join(gotArgs, " "), "-DryRun") {
+		t.Fatalf("expected -DryRun flag in args, got %v", gotArgs)
+	}
+	if len(res.Apps) != 1 || res.Apps[0].Status != "dry_run" {
+		t.Fatalf("unexpected dry-run uninstall result: %+v", res)
+	}
+}
+
 func mustWriteFile(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

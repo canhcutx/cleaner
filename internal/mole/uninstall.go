@@ -63,6 +63,12 @@ func (s *Service) ListApps(ctx context.Context, rescan bool) ([]InstalledApp, er
 	return resp.Apps, nil
 }
 
+// UninstallOptions configures sequential uninstall execution or dry-run preview.
+type UninstallOptions struct {
+	Keys   []string `json:"keys"`
+	DryRun bool     `json:"dry_run"`
+}
+
 // UninstallApps runs sequential uninstallers for the selected app keys via uninstall_bridge.ps1.
 func (s *Service) UninstallApps(
 	ctx context.Context,
@@ -70,14 +76,30 @@ func (s *Service) UninstallApps(
 	cancelFile string,
 	emit func(jobs.Event),
 ) (UninstallResult, error) {
+	return s.UninstallAppsWithOptions(ctx, UninstallOptions{Keys: keys}, cancelFile, emit)
+}
+
+// UninstallAppsWithOptions runs sequential uninstallers or a dry-run preview via uninstall_bridge.ps1.
+func (s *Service) UninstallAppsWithOptions(
+	ctx context.Context,
+	opts UninstallOptions,
+	cancelFile string,
+	emit func(jobs.Event),
+) (UninstallResult, error) {
+	var extraArgs []string
+	if opts.DryRun {
+		extraArgs = append(extraArgs, "-DryRun")
+	}
 	var res UninstallResult
-	ran, err := s.runMutatingBridgeWithItemsFile(
+	ran, err := s.runBridgeWithItemsFile(
 		ctx,
+		opts.DryRun,
 		"uninstall_bridge.ps1",
 		"uninstall",
 		"-KeysFile",
 		"mole-uninstall",
-		keys,
+		opts.Keys,
+		extraArgs,
 		cancelFile,
 		emit,
 		&res,

@@ -135,6 +135,34 @@ func (s *Service) runMutatingBridgeWithItemsFile(
 	emit func(jobs.Event),
 	out any,
 ) (ran bool, err error) {
+	return s.runBridgeWithItemsFile(
+		ctx,
+		false,
+		bridgeName,
+		action,
+		fileFlag,
+		tempPrefix,
+		items,
+		nil,
+		cancelFile,
+		emit,
+		out,
+	)
+}
+
+func (s *Service) runBridgeWithItemsFile(
+	ctx context.Context,
+	useJobObject bool,
+	bridgeName string,
+	action string,
+	fileFlag string,
+	tempPrefix string,
+	items []string,
+	extraArgs []string,
+	cancelFile string,
+	emit func(jobs.Event),
+	out any,
+) (ran bool, err error) {
 	if err := s.verifyFile(s.bridgeScriptPath(bridgeName)); err != nil {
 		return false, fmt.Errorf("verify bridge %s: %w", bridgeName, err)
 	}
@@ -153,11 +181,12 @@ func (s *Service) runMutatingBridgeWithItemsFile(
 		fileFlag, itemsFile,
 		"-EngineDir", s.resolveEngineDir(),
 	}
+	args = append(args, extraArgs...)
 	if strings.TrimSpace(cancelFile) != "" {
 		args = append(args, "-CancelFile", cancelFile)
 	}
 
-	if err := s.runPowerShellBridge(ctx, false, false, bridgeName, args, emit, out); err != nil {
+	if err := s.runPowerShellBridge(ctx, useJobObject, false, bridgeName, args, emit, out); err != nil {
 		return false, err
 	}
 	return true, nil
