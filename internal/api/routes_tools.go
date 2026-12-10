@@ -578,6 +578,8 @@ func (s *Server) checkPathsWhitelisted(paths []string) (blockedPath, reason stri
 	if wlPath == "" {
 		return "", "", nil
 	}
+	s.whitelistMu.Lock()
+	defer s.whitelistMu.Unlock()
 	matcher, err := security.NewWhitelistMatcherFromFile(wlPath)
 	if err != nil {
 		return "", "", err

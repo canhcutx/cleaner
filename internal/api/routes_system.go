@@ -64,6 +64,11 @@ func (s *Server) handleUpdaterApply(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "admin_not_allowed", "auto-update apply is only permitted in User Mode")
 		return
 	}
+	if !s.updaterApplying.CompareAndSwap(false, true) {
+		writeError(w, http.StatusConflict, "update_in_progress", "an update apply is already in progress")
+		return
+	}
+	defer s.updaterApplying.Store(false)
 	if s.jobs != nil && s.jobs.ActiveMutating() != nil {
 		writeJSON(w, http.StatusConflict, map[string]any{
 			"error":      "mutating_job_active",

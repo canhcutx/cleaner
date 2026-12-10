@@ -36,6 +36,7 @@ type fakeMole struct {
 
 	statusSnapshots []json.RawMessage
 	statusErr       error
+	streamHook      func(ctx context.Context, interval string, onSnapshot func(json.RawMessage)) error
 
 	analyzeOverview mole.AnalyzeReport
 	analyzeByPath   map[string]mole.AnalyzeReport
@@ -80,6 +81,9 @@ func (f *fakeMole) StatusSnapshot(ctx context.Context) (json.RawMessage, error) 
 }
 
 func (f *fakeMole) StreamStatus(ctx context.Context, interval string, onSnapshot func(json.RawMessage)) error {
+	if f.streamHook != nil {
+		return f.streamHook(ctx, interval, onSnapshot)
+	}
 	if f.statusErr != nil {
 		return f.statusErr
 	}
@@ -205,8 +209,10 @@ type fakeUpdater struct {
 	checkErr      error
 	downloadPath  string
 	downloadErr   error
+	downloadHook  func(ctx context.Context) (string, error)
 	launchErr     error
 
+	mu           sync.Mutex
 	launchedPath string
 }
 
@@ -222,6 +228,9 @@ func (u *fakeUpdater) DownloadAndVerify(ctx context.Context, info updater.Update
 	if !u.installedMode {
 		return "", updater.ErrPortableMode
 	}
+	if u.downloadHook != nil {
+		return u.downloadHook(ctx)
+	}
 	if u.downloadErr != nil {
 		return "", u.downloadErr
 	}
@@ -235,7 +244,9 @@ func (u *fakeUpdater) LaunchSilentUpdate(installerPath string) error {
 	if u.launchErr != nil {
 		return u.launchErr
 	}
+	u.mu.Lock()
 	u.launchedPath = installerPath
+	u.mu.Unlock()
 	return nil
 }
 
@@ -1131,4 +1142,139 @@ func waitJobDone(t *testing.T, mgr *jobs.Manager, id string) {
 	defer unsub()
 	for range ch {
 	}
+}
+
+func TestConcurrentUpdaterApplyReturnsConflict(t *testing.T) {
+	env := newTestEnv(t, false, "")
+	tok := env.server.Token()
+	hdr := map[string]string{"X-Mole-Token": tok}
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var failFirst atomic.Bool
+	failFirst.Store(true)
+
+	env.updater.downloadHook = func(ctx context.Context) (string, error) {
+		if failFirst.Load() {
+			close(started)
+			<-release
+			return "", updater.ErrChecksumMismatch
+		}
+		return env.updater.downloadPath, nil
+	}
+
+	firstDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		firstDone <- doRequest(t, env.server, http.MethodPost, "/api/updater/apply", nil, hdr)
+	}()
+
+	<-started
+
+	recSecond := doRequest(t, env.server, http.MethodPost, "/api/updater/apply", nil, hdr)
+	if recSecond.Code != http.StatusConflict {
+		close(release)
+		t.Fatalf("concurrent updater/apply status=%d, want 409; body=%s", recSecond.Code, recSecond.Body.String())
+	}
+	if m := decodeJSONMap(t, recSecond); m["error"] != "update_in_progress" {
+		close(release)
+		t.Fatalf("expected error=update_in_progress, got %v", m)
+	}
+
+	close(release)
+	recFirst := <-firstDone
+	if recFirst.Code != http.StatusBadGateway {
+		t.Fatalf("first updater/apply status=%d, want 502 on checksum failure", recFirst.Code)
+	}
+
+	// Guard must reset via defer even when the first apply fails, allowing a clean retry.
+	failFirst.Store(false)
+	recRetry := doRequest(t, env.server, http.MethodPost, "/api/updater/apply", nil, hdr)
+	if recRetry.Code != http.StatusOK {
+		t.Fatalf("retry updater/apply status=%d, want 200; body=%s", recRetry.Code, recRetry.Body.String())
+	}
+	if !env.exitCalled.Load() {
+		t.Fatal("expected ExitApp callback after retry success")
+	}
+}
+
+func TestShutdownCancelsBaseContextAndUnwindsSSE(t *testing.T) {
+	env := newTestEnv(t, false, "")
+	tok := env.server.Token()
+
+	streamStarted := make(chan struct{})
+	env.mole.streamHook = func(ctx context.Context, interval string, onSnapshot func(json.RawMessage)) error {
+		onSnapshot(json.RawMessage(`{"cpu":{"usage":10.0}}`))
+		close(streamStarted)
+		<-ctx.Done()
+		return ctx.Err()
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/status/stream?token="+tok+"&interval=1s", nil).WithContext(env.server.BaseContext())
+	rec := httptest.NewRecorder()
+	streamDone := make(chan struct{})
+	go func() {
+		defer close(streamDone)
+		env.server.Handler().ServeHTTP(rec, req)
+	}()
+
+	select {
+	case <-streamStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for SSE stream to start")
+	}
+
+	if err := env.server.BaseContext().Err(); err != nil {
+		t.Fatalf("expected active BaseContext before Shutdown, got %v", err)
+	}
+
+	if err := env.server.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown failed: %v", err)
+	}
+
+	if err := env.server.BaseContext().Err(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected BaseContext cancelled after Shutdown, got %v", err)
+	}
+
+	select {
+	case <-streamDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("active SSE handler did not unwind after Shutdown")
+	}
+}
+
+func TestConcurrentWhitelistEditAndPathCheck(t *testing.T) {
+	env := newTestEnv(t, false, "")
+	tok := env.server.Token()
+	hdr := map[string]string{"X-Mole-Token": tok}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 15; i++ {
+			_ = doRequest(t, env.server, http.MethodPost, "/api/whitelist", map[string]string{
+				"entry": `D:\Work\Secret`,
+			}, hdr)
+			_ = doRequest(t, env.server, http.MethodDelete, "/api/whitelist", map[string]string{
+				"entry": `D:\Work\Secret`,
+			}, hdr)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 15; i++ {
+			rec := doRequest(t, env.server, http.MethodPost, "/api/purge/remove", map[string]any{
+				"paths": []string{`D:\Work\Secret\node_modules`},
+			}, hdr)
+			if rec.Code == http.StatusAccepted {
+				var snap jobs.JobSnapshot
+				if json.Unmarshal(rec.Body.Bytes(), &snap) == nil {
+					waitJobDone(t, env.jobs, snap.ID)
+				}
+			} else if rec.Code != http.StatusForbidden && rec.Code != http.StatusConflict {
+				t.Errorf("unexpected status during concurrent whitelist/purge check: %d (%s)", rec.Code, rec.Body.String())
+			}
+		}
+	}()
+	wg.Wait()
 }

@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"mole-desktop/internal/config"
@@ -100,11 +101,14 @@ type Server struct {
 	allowedHost string
 	listener    net.Listener
 	httpServer  *http.Server
+	baseCtx     context.Context
+	baseCancel  context.CancelFunc
 	started     bool
 
-	settingsMu   sync.Mutex
-	whitelistMu  sync.Mutex
-	purgePathsMu sync.Mutex
+	settingsMu      sync.Mutex
+	whitelistMu     sync.Mutex
+	purgePathsMu    sync.Mutex
+	updaterApplying atomic.Bool
 }
 
 // NewServer constructs an API Server with a freshly generated 32-byte crypto/rand hex token.
@@ -126,6 +130,7 @@ func NewServer(deps Deps) (*Server, error) {
 		}
 	}
 
+	baseCtx, baseCancel := context.WithCancel(context.Background())
 	s := &Server{
 		paths:         deps.Paths,
 		buildInfo:     buildInfo,
@@ -142,6 +147,8 @@ func NewServer(deps Deps) (*Server, error) {
 		syncStartup:   syncStartup,
 		token:         hex.EncodeToString(tokenBytes[:]),
 		allowedHost:   strings.TrimSpace(deps.AllowedHost),
+		baseCtx:       baseCtx,
+		baseCancel:    baseCancel,
 	}
 
 	apiMux := http.NewServeMux()
@@ -175,6 +182,16 @@ func (s *Server) Token() string {
 	return s.token
 }
 
+// BaseContext returns the server's shared request context cancelled when Shutdown begins.
+func (s *Server) BaseContext() context.Context {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.baseCtx != nil {
+		return s.baseCtx
+	}
+	return context.Background()
+}
+
 func (s *Server) getAllowedHost() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -197,6 +214,9 @@ func (s *Server) Start() (url string, token string, err error) {
 		return "", "", fmt.Errorf("listen on 127.0.0.1:0: %w", err)
 	}
 
+	if s.baseCtx == nil || s.baseCtx.Err() != nil {
+		s.baseCtx, s.baseCancel = context.WithCancel(context.Background())
+	}
 	addr := ln.Addr().String()
 	s.listener = ln
 	s.allowedHost = addr
@@ -204,6 +224,9 @@ func (s *Server) Start() (url string, token string, err error) {
 		Addr:              addr,
 		Handler:           s.handler,
 		ReadHeaderTimeout: 10 * time.Second,
+		BaseContext: func(net.Listener) context.Context {
+			return s.BaseContext()
+		},
 	}
 	s.started = true
 	srv := s.httpServer
@@ -218,19 +241,23 @@ func (s *Server) Start() (url string, token string, err error) {
 	return "http://" + addr, s.token, nil
 }
 
-// Shutdown gracefully drains active HTTP requests (respecting ctx deadline).
+// Shutdown cancels open SSE/request contexts and gracefully drains the HTTP server.
 func (s *Server) Shutdown(ctx context.Context) error {
 	s.mu.Lock()
 	srv := s.httpServer
+	cancel := s.baseCancel
 	s.mu.Unlock()
 
+	if cancel != nil {
+		cancel()
+	}
 	if srv == nil {
 		return nil
 	}
 	if ctx == nil {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
+		var deadlineCancel context.CancelFunc
+		ctx, deadlineCancel = context.WithTimeout(context.Background(), 5*time.Second)
+		defer deadlineCancel()
 	}
 	return srv.Shutdown(ctx)
 }
