@@ -124,8 +124,8 @@ func parseLaunchFlags(args []string) LaunchFlags {
 	return flags
 }
 
-func shouldMinimizeOnClose(isAdmin, minimizeSetting bool) bool {
-	if isAdmin {
+func shouldMinimizeOnClose(isAdmin, minimizeSetting, trayAvailable bool) bool {
+	if isAdmin || !trayAvailable {
 		return false
 	}
 	return minimizeSetting
@@ -184,6 +184,10 @@ type desktopShell struct {
 }
 
 func main() {
+	// Pin the main goroutine to a single OS thread for COM STA, WebView2, HWND subclassing, and GetMessageW.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
 	flags := parseLaunchFlags(os.Args[1:])
 	isAdmin := isProcessElevated()
 
@@ -354,7 +358,7 @@ func main() {
 	}
 
 	if !isAdmin {
-		tray, trayErr := newSystemTray(TrayOptions{
+		tray, _ := newSystemTray(TrayOptions{
 			HWND:    app.hwnd,
 			AppRoot: paths.AppRoot,
 			GetLanguage: func() string {
@@ -391,8 +395,11 @@ func main() {
 				app.postQuit(true)
 			},
 		})
-		if trayErr == nil {
-			app.tray = tray
+		app.tray = tray
+
+		// Never leave the window trapped hidden on --minimized if Explorer's tray failed to accept the icon.
+		if flags.Minimized && (app.tray == nil || !app.tray.IsAdded()) {
+			showWindow(app.hwnd, swShow)
 		}
 
 		if app.sched != nil {
@@ -489,7 +496,8 @@ func (a *desktopShell) wndProc(hwnd, msg, wp, lp uintptr) uintptr {
 
 	case wmClose:
 		cfg := a.currentSettings()
-		if shouldMinimizeOnClose(a.isAdmin, cfg.MinimizeToTray) {
+		trayReady := a.tray != nil && a.tray.IsAdded()
+		if shouldMinimizeOnClose(a.isAdmin, cfg.MinimizeToTray, trayReady) {
 			showWindow(hwnd, swHide)
 			if a.tray != nil && a.minimizeBalloonShown.CompareAndSwap(false, true) {
 				if strings.EqualFold(cfg.Language, "en") {

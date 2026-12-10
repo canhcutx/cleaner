@@ -117,6 +117,7 @@ type SystemTray struct {
 	hwnd     uintptr
 	hIcon    windows.Handle
 	ownsIcon bool
+	added    bool
 	removed  bool
 	opts     TrayOptions
 }
@@ -133,19 +134,25 @@ func newSystemTray(opts TrayOptions) (*SystemTray, error) {
 		ownsIcon: ownsIcon,
 		opts:     opts,
 	}
-	if err := t.addIcon(); err != nil {
-		if ownsIcon && hIcon != 0 {
-			_, _, _ = procDestroyIcon.Call(uintptr(hIcon))
-		}
-		return nil, err
+	err := t.addIcon()
+	return t, err
+}
+
+// IsAdded reports whether the tray icon is currently registered with Explorer.
+func (t *SystemTray) IsAdded() bool {
+	if t == nil {
+		return false
 	}
-	return t, nil
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.added && !t.removed
 }
 
 func (t *SystemTray) addIcon() error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.removed || t.hwnd == 0 {
+		t.added = false
 		return nil
 	}
 
@@ -161,8 +168,10 @@ func (t *SystemTray) addIcon() error {
 
 	r, _, err := procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&nid)))
 	if r == 0 {
+		t.added = false
 		return fmt.Errorf("Shell_NotifyIconW(NIM_ADD): %w", err)
 	}
+	t.added = true
 	return nil
 }
 
@@ -181,7 +190,7 @@ func (t *SystemTray) ShowBalloon(title, message string) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.removed || t.hwnd == 0 {
+	if !t.added || t.removed || t.hwnd == 0 {
 		return
 	}
 
@@ -209,7 +218,7 @@ func (t *SystemTray) Remove() {
 	}
 	t.removed = true
 
-	if t.hwnd != 0 {
+	if t.added && t.hwnd != 0 {
 		nid := notifyIconDataW{
 			CbSize: uint32(unsafe.Sizeof(notifyIconDataW{})),
 			HWnd:   windows.Handle(t.hwnd),
@@ -217,6 +226,7 @@ func (t *SystemTray) Remove() {
 		}
 		_, _, _ = procShellNotifyIconW.Call(nimDelete, uintptr(unsafe.Pointer(&nid)))
 	}
+	t.added = false
 	if t.ownsIcon && t.hIcon != 0 {
 		_, _, _ = procDestroyIcon.Call(uintptr(t.hIcon))
 		t.hIcon = 0

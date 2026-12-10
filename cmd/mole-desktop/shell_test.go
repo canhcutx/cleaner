@@ -118,19 +118,61 @@ func TestClosePolicyAdminAlwaysExits(t *testing.T) {
 		name            string
 		isAdmin         bool
 		minimizeSetting bool
+		trayAvailable   bool
 		want            bool
 	}{
-		{name: "admin with minimize enabled always exits", isAdmin: true, minimizeSetting: true, want: false},
-		{name: "admin with minimize disabled exits", isAdmin: true, minimizeSetting: false, want: false},
-		{name: "user with minimize enabled hides to tray", isAdmin: false, minimizeSetting: true, want: true},
-		{name: "user with minimize disabled exits", isAdmin: false, minimizeSetting: false, want: false},
+		{name: "admin with minimize enabled always exits", isAdmin: true, minimizeSetting: true, trayAvailable: true, want: false},
+		{name: "admin with minimize disabled exits", isAdmin: true, minimizeSetting: false, trayAvailable: true, want: false},
+		{name: "user with minimize enabled and tray hides to tray", isAdmin: false, minimizeSetting: true, trayAvailable: true, want: true},
+		{name: "user with minimize disabled exits", isAdmin: false, minimizeSetting: false, trayAvailable: true, want: false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := shouldMinimizeOnClose(tc.isAdmin, tc.minimizeSetting); got != tc.want {
-				t.Fatalf("shouldMinimizeOnClose(%v, %v) = %v, want %v", tc.isAdmin, tc.minimizeSetting, got, tc.want)
+			if got := shouldMinimizeOnClose(tc.isAdmin, tc.minimizeSetting, tc.trayAvailable); got != tc.want {
+				t.Fatalf("shouldMinimizeOnClose(%v, %v, %v) = %v, want %v", tc.isAdmin, tc.minimizeSetting, tc.trayAvailable, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestClosePolicyTrayUnavailableAlwaysExits(t *testing.T) {
+	cases := []struct {
+		name            string
+		isAdmin         bool
+		minimizeSetting bool
+	}{
+		{name: "user with minimize enabled but tray unavailable exits", isAdmin: false, minimizeSetting: true},
+		{name: "user with minimize disabled and tray unavailable exits", isAdmin: false, minimizeSetting: false},
+		{name: "admin with minimize enabled and tray unavailable exits", isAdmin: true, minimizeSetting: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := shouldMinimizeOnClose(tc.isAdmin, tc.minimizeSetting, false); got {
+				t.Fatalf("expected false when trayAvailable=false for (%v, %v)", tc.isAdmin, tc.minimizeSetting)
+			}
+		})
+	}
+}
+
+func TestSystemTrayIsAddedState(t *testing.T) {
+	var nilTray *SystemTray
+	if nilTray.IsAdded() {
+		t.Fatalf("nil SystemTray must report IsAdded() == false")
+	}
+
+	tray := &SystemTray{}
+	if tray.IsAdded() {
+		t.Fatalf("unadded SystemTray must report IsAdded() == false")
+	}
+
+	tray.added = true
+	if !tray.IsAdded() {
+		t.Fatalf("added non-removed SystemTray must report IsAdded() == true")
+	}
+
+	tray.Remove()
+	if tray.IsAdded() {
+		t.Fatalf("removed SystemTray must report IsAdded() == false")
 	}
 }
 
