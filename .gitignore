@@ -1,0 +1,6 @@
+﻿.superpowers/
+dist/
+*.exe
+*.zip
+*.syso
+*.tmp
