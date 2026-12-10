@@ -4,7 +4,7 @@
 #Requires -Version 5.1
 [CmdletBinding()]
 param(
-    [string]$Tasks = "health,disk_health,disk_optimize,dns,network,startup,windows_update,dism",
+    [string]$Tasks = "health,disk_health,disk_optimize,dns,network,startup,windows_update",
     [switch]$DryRun,
     [string]$CancelFile = "",
     [string]$EngineDir = ""

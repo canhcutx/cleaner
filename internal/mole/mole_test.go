@@ -283,6 +283,9 @@ func TestPickFolderAndHistoryAdapters(t *testing.T) {
 			return []byte(line + "\n"), nil, 0, nil
 		}
 		if strings.Contains(joined, "history.ps1") {
+			t.Fatalf("History must pass script path via env, not in -Command args: %v", args)
+		}
+		if strings.Contains(strings.Join(env, "\n"), "MOLE_HISTORY_SCRIPT=") {
 			return []byte(`{"limit":20,"sessions":[],"operations":[]}`), nil, 0, nil
 		}
 		return nil, nil, 1, errors.New("unexpected command")
@@ -376,8 +379,8 @@ func TestUninstallPurgeInstallerOptimizeAndStatusAdapters(t *testing.T) {
 			line := `@@MOLE_RESULT@@{"cancelled":false,"success_count":0,"partial_count":1,"remaining_count":0,"fail_count":0,"apps":[{"key":"registry:HKCU\\Foo","name":"Ứng dụng Việt","status":"partial_leftover","app_uninstalled":true,"leftover_path":"C:\\Program Files\\Foo","leftover_status":"admin_required","leftover_admin_required":true,"detail":"Requires Administrator"}]}`
 			onLine(line)
 		case strings.Contains(joined, "optimize_bridge.ps1"):
-			if strings.Contains(joined, "sfc") {
-				t.Fatalf("default Optimize tasks must not include sfc, got %v", args)
+			if strings.Contains(joined, "sfc") || strings.Contains(joined, "dism") {
+				t.Fatalf("default Optimize tasks must exclude both sfc and dism, got %v", args)
 			}
 			line := `@@MOLE_RESULT@@{"dry_run":true,"cancelled":false,"optimizations_applied":3,"issues_found":0,"issues_fixed":0,"health":{"memory_total_gb":16,"memory_used_gb":8,"memory_used_percent":50,"disk_total_gb":500,"disk_used_gb":200,"disk_used_percent":40,"uptime_days":1.2,"cpu_name":"Test CPU","cpu_cores":8},"startup_programs":[{"name":"OneDrive","command":"onedrive.exe","location":"HKCU","enabled":true}],"tasks":[{"id":"health","status":"completed"}]}`
 			onLine(line)
@@ -500,6 +503,143 @@ func TestParseBridgeStreamMissingResultAndMalformedEvent(t *testing.T) {
 	}
 	if !res.OK || len(events) != 1 || events[0].Type != "progress" {
 		t.Fatalf("unexpected parse result: res=%+v events=%+v", res, events)
+	}
+}
+
+func TestHistoryPassesPathWithSpacesAndMetacharactersViaEnv(t *testing.T) {
+	baseRoot := t.TempDir()
+	appRoot := filepath.Join(baseRoot, "My Mole & App; $(calc)")
+	histPath := filepath.Join(appRoot, "engine", "bin", "history.ps1")
+	mustWriteFile(t, histPath, "# history")
+	mustWriteFile(t, filepath.Join(appRoot, "engine", "lib", "core", "base.ps1"), "# base")
+
+	paths := config.ResolvePaths(appRoot)
+	verifier := security.NewVerifier(appRoot, security.Manifest{
+		Files: map[string]string{
+			"engine/bin/history.ps1": sha256Hex([]byte("# history")),
+		},
+	})
+
+	svc := NewService(paths, verifier)
+	var gotArgs []string
+	var gotEnv []string
+	svc.runner = func(ctx context.Context, useJobObject bool, exe string, args []string, stdin []byte, env []string, onLine func(string)) ([]byte, []byte, int, error) {
+		gotArgs = append([]string(nil), args...)
+		gotEnv = append([]string(nil), env...)
+		return []byte(`{"limit":15,"sessions":[],"operations":[]}`), nil, 0, nil
+	}
+
+	raw, err := svc.History(context.Background(), 15)
+	if err != nil {
+		t.Fatalf("History failed: %v", err)
+	}
+	if !json.Valid(raw) {
+		t.Fatalf("invalid JSON: %s", string(raw))
+	}
+
+	wantScriptEnv := "MOLE_HISTORY_SCRIPT=" + histPath
+	wantLimitEnv := "MOLE_HISTORY_LIMIT=15"
+	envJoined := strings.Join(gotEnv, "\n")
+	if !strings.Contains(envJoined, wantScriptEnv) {
+		t.Fatalf("expected %q in env, got %v", wantScriptEnv, gotEnv)
+	}
+	if !strings.Contains(envJoined, wantLimitEnv) {
+		t.Fatalf("expected %q in env, got %v", wantLimitEnv, gotEnv)
+	}
+	if len(gotArgs) != 6 || gotArgs[4] != "-Command" {
+		t.Fatalf("expected constant 6-arg -Command invocation without trailing path/limit args, got %v", gotArgs)
+	}
+	if strings.Contains(gotArgs[5], histPath) || strings.Contains(gotArgs[5], "My Mole") {
+		t.Fatalf("script path must not be interpolated into -Command block: %q", gotArgs[5])
+	}
+}
+
+func TestOptimizeDefaultTasksExcludeSfcAndDismAndAllowExplicitDism(t *testing.T) {
+	appRoot := t.TempDir()
+	bridgePath := filepath.Join(appRoot, "engine", "bridge", "optimize_bridge.ps1")
+	mustWriteFile(t, bridgePath, "# optimize")
+	mustWriteFile(t, filepath.Join(appRoot, "engine", "lib", "core", "base.ps1"), "# base")
+
+	paths := config.ResolvePaths(appRoot)
+	verifier := security.NewVerifier(appRoot, security.Manifest{
+		Files: map[string]string{
+			"engine/bridge/optimize_bridge.ps1": sha256Hex([]byte("# optimize")),
+		},
+	})
+	svc := NewService(paths, verifier)
+
+	var seenTasks []string
+	svc.runner = func(ctx context.Context, useJobObject bool, exe string, args []string, stdin []byte, env []string, onLine func(string)) ([]byte, []byte, int, error) {
+		for i, a := range args {
+			if a == "-Tasks" && i+1 < len(args) {
+				seenTasks = append(seenTasks, args[i+1])
+			}
+		}
+		onLine(`@@MOLE_RESULT@@{"dry_run":true,"cancelled":false,"optimizations_applied":0,"issues_found":0,"issues_fixed":0,"tasks":[]}`)
+		return nil, nil, 0, nil
+	}
+
+	if _, err := svc.Optimize(context.Background(), OptimizeOptions{DryRun: true}, "", nil); err != nil {
+		t.Fatalf("default Optimize failed: %v", err)
+	}
+	if _, err := svc.Optimize(context.Background(), OptimizeOptions{Tasks: []string{"health", "dism"}, DryRun: true}, "", nil); err != nil {
+		t.Fatalf("explicit dism Optimize failed: %v", err)
+	}
+
+	if len(seenTasks) != 2 {
+		t.Fatalf("expected 2 calls, got %v", seenTasks)
+	}
+	defaultCSV := "," + seenTasks[0] + ","
+	if strings.Contains(defaultCSV, ",sfc,") || strings.Contains(defaultCSV, ",dism,") {
+		t.Fatalf("default tasks must exclude both sfc and dism, got %q", seenTasks[0])
+	}
+	if seenTasks[0] != "health,disk_health,disk_optimize,dns,network,startup,windows_update" {
+		t.Fatalf("unexpected default task list: %q", seenTasks[0])
+	}
+	if seenTasks[1] != "health,dism" {
+		t.Fatalf("expected explicit dism task list, got %q", seenTasks[1])
+	}
+}
+
+func TestHistoryRealPowerShellWithSpacesAndMetacharacters(t *testing.T) {
+	baseRoot := t.TempDir()
+	appRoot := filepath.Join(baseRoot, "My Mole & App; $(calc)")
+	histPath := filepath.Join(appRoot, "engine", "bin", "history.ps1")
+	histScript := `param([switch]$Json, [int]$Limit = 20)
+$vn = 'C:\Users\Nguy' + [char]0x1EC5 + 'n V' + [char]0x0103 + 'n A\T' + [char]0x00E0 + 'i li' + [char]0x1EC7 + 'u'
+[pscustomobject]@{ limit = $Limit; logs = @{ operations = $vn }; sessions = @(); operations = @() } | ConvertTo-Json -Compress
+`
+	mustWriteFile(t, histPath, histScript)
+	mustWriteFile(t, filepath.Join(appRoot, "engine", "lib", "core", "base.ps1"), "# base")
+
+	paths := config.ResolvePaths(appRoot)
+	verifier := security.NewVerifier(appRoot, security.Manifest{
+		Files: map[string]string{
+			"engine/bin/history.ps1": sha256Hex([]byte(histScript)),
+		},
+	})
+
+	svc := NewService(paths, verifier)
+	raw, err := svc.History(context.Background(), 15)
+	if err != nil {
+		t.Fatalf("real PowerShell History failed on path with spaces/metacharacters: %v", err)
+	}
+
+	var decoded struct {
+		Limit int `json:"limit"`
+		Logs  struct {
+			Operations string `json:"operations"`
+		} `json:"logs"`
+	}
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("decode History JSON failed: %v (%s)", err, string(raw))
+	}
+	if decoded.Limit != 15 {
+		t.Fatalf("got limit=%d, want 15", decoded.Limit)
+	}
+	wantVN := `C:\Users\Nguyễn Văn A\Tài liệu`
+	if decoded.Logs.Operations != wantVN {
+		t.Fatalf("Vietnamese path mangled: got %q, want %q", decoded.Logs.Operations, wantVN)
 	}
 }
 

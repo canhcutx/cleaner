@@ -33,19 +33,22 @@ func (s *Service) History(ctx context.Context, limit int) (json.RawMessage, erro
 		limit = maxHistoryLimit
 	}
 
-	// Pass historyScript and limit as discrete arguments to a constant script block
-	// so PowerShell 5.1 writes UTF-8 without shell-interpolating any paths.
+	// Pass historyScript and limit via environment variables into a constant,
+	// argument-free script block so spaces or PowerShell metacharacters in
+	// appRoot are never re-parsed as shell code by powershell.exe -Command.
 	psArgs := []string{
 		"-NoLogo",
 		"-NoProfile",
 		"-ExecutionPolicy", "Bypass",
 		"-Command",
-		`& { param($p, $l) [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); & $p -Json -Limit ([int]$l) }`,
-		historyScript,
-		strconv.Itoa(limit),
+		`& { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); & $env:MOLE_HISTORY_SCRIPT -Json -Limit ([int]$env:MOLE_HISTORY_LIMIT) }`,
+	}
+	env := []string{
+		"MOLE_HISTORY_SCRIPT=" + historyScript,
+		"MOLE_HISTORY_LIMIT=" + strconv.Itoa(limit),
 	}
 
-	stdout, stderr, exitCode, err := s.runner(ctx, true, s.powershellExe, psArgs, nil, nil, nil)
+	stdout, stderr, exitCode, err := s.runner(ctx, true, s.powershellExe, psArgs, nil, env, nil)
 	if err != nil {
 		return nil, formatCommandError("history.ps1", stderr, exitCode, err)
 	}

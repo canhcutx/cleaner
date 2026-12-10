@@ -102,8 +102,8 @@ func (s *Service) Optimize(
 
 func normalizeOptimizeTasks(raw []string) ([]string, error) {
 	if len(raw) == 0 {
-		// SFC is intentionally excluded by default per Global Constraints.
-		return []string{"health", "disk_health", "disk_optimize", "dns", "network", "startup", "windows_update", "dism"}, nil
+		// SFC and DISM are intentionally excluded by default per Global Constraints.
+		return []string{"health", "disk_health", "disk_optimize", "dns", "network", "startup", "windows_update"}, nil
 	}
 	out := make([]string, 0, len(raw))
 	seen := make(map[string]struct{}, len(raw))

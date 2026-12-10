@@ -119,11 +119,24 @@ try {
     $resUninstall = Extract-BridgeResult -Name "uninstall_bridge.ps1 -Action list" -Stdout $outUninstall
     if ($null -eq $resUninstall.apps) { throw "uninstall_bridge.ps1 missing apps array" }
 
-    # 3. optimize_bridge.ps1 -DryRun
-    $outOptimize = Invoke-BridgeCheck -Name "optimize_bridge.ps1 -DryRun" `
+    # 3. optimize_bridge.ps1 -DryRun (default tasks must exclude dism & sfc, and explicit 9 tasks)
+    $outOptimizeDefault = Invoke-BridgeCheck -Name "optimize_bridge.ps1 -DryRun (defaults)" `
+        -ScriptPath (Join-Path $bridgeDir "optimize_bridge.ps1") `
+        -ScriptArgs @("-DryRun", "-EngineDir", $engineDir)
+    $resOptimizeDefault = Extract-BridgeResult -Name "optimize_bridge.ps1 -DryRun (defaults)" -Stdout $outOptimizeDefault
+    if (-not $resOptimizeDefault.dry_run) { throw "optimize_bridge.ps1 (defaults) did not report dry_run=true" }
+    $defaultIds = @($resOptimizeDefault.tasks | ForEach-Object { $_.id })
+    if ($defaultIds -contains "dism" -or $defaultIds -contains "sfc") {
+        throw "optimize_bridge.ps1 default tasks must exclude dism and sfc, got: $($defaultIds -join ',')"
+    }
+    if ($defaultIds.Count -ne 7) {
+        throw "optimize_bridge.ps1 default tasks expected 7 tasks, got $($defaultIds.Count)"
+    }
+
+    $outOptimize = Invoke-BridgeCheck -Name "optimize_bridge.ps1 -DryRun (all tasks)" `
         -ScriptPath (Join-Path $bridgeDir "optimize_bridge.ps1") `
         -ScriptArgs @("-Tasks", "health,disk_health,disk_optimize,dns,network,startup,windows_update,dism,sfc", "-DryRun", "-EngineDir", $engineDir)
-    $resOptimize = Extract-BridgeResult -Name "optimize_bridge.ps1 -DryRun" -Stdout $outOptimize
+    $resOptimize = Extract-BridgeResult -Name "optimize_bridge.ps1 -DryRun (all tasks)" -Stdout $outOptimize
     if (-not $resOptimize.dry_run) { throw "optimize_bridge.ps1 did not report dry_run=true" }
     if ($null -eq $resOptimize.health) { throw "optimize_bridge.ps1 missing health summary" }
     if (@($resOptimize.tasks).Count -ne 9) { throw "optimize_bridge.ps1 expected 9 tasks, got $(@($resOptimize.tasks).Count)" }

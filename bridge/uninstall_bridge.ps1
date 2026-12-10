@@ -142,6 +142,24 @@ function Test-PathRequiresAdminToRecycle {
     return $false
 }
 
+function Get-SafeUninstallMethodDescription {
+    param($App)
+    try {
+        return (Get-UninstallMethodDescription -App $App)
+    }
+    catch {
+        $quietStr = [string](Get-MoleProperty $App "QuietUninstallString")
+        $uninstStr = [string](Get-MoleProperty $App "UninstallString")
+        if ($quietStr) {
+            return "registered: $quietStr"
+        }
+        if ($uninstStr) {
+            return "registered: $uninstStr"
+        }
+        return "no uninstall command registered"
+    }
+}
+
 $resolvedEngine = Resolve-MoleEngineDir -Hint $script:BridgeEngineDirHint -BridgeDir $script:BridgeRoot
 . "$resolvedEngine\bin\uninstall.ps1"
 
@@ -157,23 +175,7 @@ if ($script:BridgeAction -eq "list") {
         if ($null -eq $app) { continue }
         $base = ConvertTo-UninstallListRecord $app
         $key = [string]$base["id"]
-        $method = ""
-        try {
-            $method = Get-UninstallMethodDescription -App $app
-        }
-        catch {
-            $quietStr = [string](Get-MoleProperty $app "QuietUninstallString")
-            $uninstStr = [string](Get-MoleProperty $app "UninstallString")
-            if ($quietStr) {
-                $method = "registered: $quietStr"
-            }
-            elseif ($uninstStr) {
-                $method = "registered: $uninstStr"
-            }
-            else {
-                $method = "no uninstall command registered"
-            }
-        }
+        $method = Get-SafeUninstallMethodDescription -App $app
         $records.Add([ordered]@{
             key              = $key
             id               = $key
@@ -286,7 +288,12 @@ for ($idx = 0; $idx -lt $targetKeys.Count; $idx++) {
     })
 
     if ($script:BridgeDryRun) {
-        $null = Uninstall-SelectedApps -Apps @($app)
+        try {
+            $null = Uninstall-SelectedApps -Apps @($app)
+        }
+        catch {
+            Write-Debug "Uninstall dry-run preview warning for ${appName}: $($_.Exception.Message)"
+        }
         $dryObj = [ordered]@{
             key                     = $key
             name                    = $appName
@@ -295,7 +302,7 @@ for ($idx = 0; $idx -lt $targetKeys.Count; $idx++) {
             app_uninstalled         = $false
             leftover_path           = $folder
             leftover_admin_required = (-not $isAdmin -and (Test-PathRequiresAdminToRecycle -Folder $folder))
-            detail                  = (Get-UninstallMethodDescription -App $app)
+            detail                  = (Get-SafeUninstallMethodDescription -App $app)
         }
         $appResults.Add($dryObj)
         Write-BridgeEvent -Type "app_done" -Message "Preview: $appName" -Data $dryObj
