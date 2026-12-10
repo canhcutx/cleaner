@@ -109,6 +109,7 @@ func TestRecycleJSONRecyclesValidPath(t *testing.T) {
 }
 
 func TestRecycleJSONRejectsWhitelistedAndAncestor(t *testing.T) {
+	_ = useTestOperationsLog(t)
 	calls := withRecycleOutcomeMock(t, recycledVerified, nil)
 
 	root := t.TempDir()
@@ -160,6 +161,7 @@ func TestRecycleJSONRejectsWhitelistedAndAncestor(t *testing.T) {
 }
 
 func TestRecycleJSONRejectsWildcardAndUnicodeBOMWhitelist(t *testing.T) {
+	_ = useTestOperationsLog(t)
 	calls := withRecycleOutcomeMock(t, recycledVerified, nil)
 
 	root := t.TempDir()
@@ -229,6 +231,7 @@ func TestRecycleJSONRejectsWildcardAndUnicodeBOMWhitelist(t *testing.T) {
 }
 
 func TestRecycleJSONRejectsProtectedSystemPath(t *testing.T) {
+	_ = useTestOperationsLog(t)
 	useEmptyTestWhitelist(t)
 	calls := withRecycleOutcomeMock(t, recycledVerified, nil)
 
@@ -262,6 +265,7 @@ func TestRecycleJSONRejectsProtectedSystemPath(t *testing.T) {
 }
 
 func TestRecycleJSONReportsPermanentByShellNotFoundAndError(t *testing.T) {
+	_ = useTestOperationsLog(t)
 	useEmptyTestWhitelist(t)
 	dir := t.TempDir()
 	permFile := filepath.Join(dir, "huge.iso")
@@ -315,6 +319,7 @@ func TestRecycleJSONReportsPermanentByShellNotFoundAndError(t *testing.T) {
 }
 
 func TestRecycleJSONProcessesDeepestPathsFirst(t *testing.T) {
+	_ = useTestOperationsLog(t)
 	useEmptyTestWhitelist(t)
 	calls := withRecycleOutcomeMock(t, recycledVerified, nil)
 
@@ -360,6 +365,7 @@ func TestRecycleJSONProcessesDeepestPathsFirst(t *testing.T) {
 }
 
 func TestRecycleJSONRejectsWhitelistedAncestor(t *testing.T) {
+	_ = useTestOperationsLog(t)
 	calls := withRecycleOutcomeMock(t, recycledVerified, nil)
 
 	root := t.TempDir()
@@ -398,6 +404,7 @@ func TestRecycleJSONRejectsWhitelistedAncestor(t *testing.T) {
 }
 
 func TestRecycleJSONEmptyItemsAndUTF8BOMStdin(t *testing.T) {
+	_ = useTestOperationsLog(t)
 	useEmptyTestWhitelist(t)
 	_ = withRecycleOutcomeMock(t, recycledVerified, nil)
 
@@ -414,6 +421,7 @@ func TestRecycleJSONEmptyItemsAndUTF8BOMStdin(t *testing.T) {
 }
 
 func TestRecycleJSONInvalidInputReturnsError(t *testing.T) {
+	_ = useTestOperationsLog(t)
 	useEmptyTestWhitelist(t)
 	var out bytes.Buffer
 	if err := runRecycleJSONMode(strings.NewReader(`{not-json`), &out); err == nil {
