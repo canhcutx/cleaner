@@ -15,6 +15,7 @@ Explore disk usage. Without PATH, shows an overview of your folders and drives.
 
 Options:
   --json          Output the analysis as JSON instead of the interactive TUI
+  --recycle-json  Read paths as JSON from stdin, recycle allowed items, and output JSON results
   -h, --help      Show this help message
 
 Examples:
@@ -27,9 +28,10 @@ Examples:
 // cliOptions is what one invocation asked for. path is the legacy -path flag;
 // args are the positional arguments left after the flags.
 type cliOptions struct {
-	path     string
-	jsonMode bool
-	args     []string
+	path            string
+	jsonMode        bool
+	recycleJSONMode bool
+	args            []string
 }
 
 // parseArgs applies Mole's CLI conventions to the flag package: help goes to
@@ -43,6 +45,7 @@ func parseArgs(args []string, stdout, stderr io.Writer) (cliOptions, int, bool) 
 	flags.Usage = func() {}
 	pathFlag := flags.String("path", "", "Path to analyze")
 	jsonFlag := flags.Bool("json", false, "output analysis as JSON instead of TUI")
+	recycleJSONFlag := flags.Bool("recycle-json", false, "recycle paths from JSON stdin and output results as JSON")
 
 	err := flags.Parse(args)
 	switch {
@@ -54,7 +57,12 @@ func parseArgs(args []string, stdout, stderr io.Writer) (cliOptions, int, bool) 
 		_, _ = fmt.Fprintln(stderr, "Use 'mo analyze --help' for usage information")
 		return cliOptions{}, 1, false
 	}
-	return cliOptions{path: *pathFlag, jsonMode: *jsonFlag, args: flags.Args()}, 0, true
+	return cliOptions{
+		path:            *pathFlag,
+		jsonMode:        *jsonFlag,
+		recycleJSONMode: *recycleJSONFlag,
+		args:            flags.Args(),
+	}, 0, true
 }
 
 // resolveScanTarget decides which scan an invocation asks for: no target means

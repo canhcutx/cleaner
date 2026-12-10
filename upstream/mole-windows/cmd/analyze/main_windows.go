@@ -15,6 +15,18 @@ func main() {
 		os.Exit(code)
 	}
 
+	if opts.jsonMode && opts.recycleJSONMode {
+		fmt.Fprintln(os.Stderr, "--json and --recycle-json cannot be used together")
+		os.Exit(1)
+	}
+	if opts.recycleJSONMode {
+		if err := runRecycleJSONMode(os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	envPath := os.Getenv("MO_ANALYZE_PATH")
 	if envPath == "" {
 		envPath = opts.path
