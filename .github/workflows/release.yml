@@ -1,0 +1,132 @@
+name: Build & Publish Windows Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: 'go.mod'
+          cache: true
+
+      - name: Install garble and go-winres
+        run: |
+          go install mvdan.cc/garble@latest
+          go install github.com/tc-hib/go-winres@latest
+          $goBin = Join-Path (go env GOPATH).Trim() "bin"
+          Add-Content -Path $env:GITHUB_PATH -Value $goBin
+
+      - name: Ensure Inno Setup 6 is installed
+        run: |
+          $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+          if (-not $iscc -and -not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          }
+
+      - name: Run Go unit tests & vet
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          go test -count=1 ./...
+          go vet ./...
+
+      - name: Sync build-config.json with release tag & repo
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+          REPO_SLUG: ${{ github.repository }}
+        run: |
+          $tag = if ($env:INPUT_TAG) { $env:INPUT_TAG.Trim() } else { $env:REF_NAME.Trim() }
+          if (-not $tag.StartsWith('v')) {
+            throw "Release tag must start with 'v' (got '$tag')."
+          }
+          $ver = $tag.Substring(1)
+          $cfgPath = Join-Path $PWD "build-config.json"
+          $cfg = Get-Content -LiteralPath $cfgPath -Raw | ConvertFrom-Json
+          $cfg.app_version = $ver
+          $cfg.github_repo = $env:REPO_SLUG
+          $json = $cfg | ConvertTo-Json -Depth 4
+          [IO.File]::WriteAllText($cfgPath, $json + "`n", [Text.UTF8Encoding]::new($false))
+          Write-Host "Configured build-config.json -> app_version=$ver, github_repo=$($env:REPO_SLUG)"
+          Add-Content -Path $env:GITHUB_ENV -Value "RELEASE_TAG=$tag"
+          Add-Content -Path $env:GITHUB_ENV -Value "RELEASE_VERSION=$ver"
+
+      - name: Build release artifacts (garble + SHA-256 manifest + Inno Setup)
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-release.ps1
+
+      - name: Verify release outputs and checksums
+        run: |
+          $files = @("dist\MoleDesktop-Setup.exe", "dist\MoleDesktop-win64.zip", "dist\checksums.txt")
+          foreach ($f in $files) {
+            if (-not (Test-Path -LiteralPath $f)) {
+              throw "Missing release artifact: $f"
+            }
+          }
+          Get-Content -LiteralPath "dist\checksums.txt"
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = $env:RELEASE_TAG
+          $ver = $env:RELEASE_VERSION
+          $checksums = (Get-Content -LiteralPath "dist\checksums.txt" -Raw).Trim()
+          $notes = @"
+          ## Mole Desktop for Windows $tag
+
+          - **Installer (recommended / khuyên dùng cho bạn bè):** ``MoleDesktop-Setup.exe`` (cài theo User không cần quyền Admin, hỗ trợ Auto-Update 1-click)
+          - **Portable ZIP:** ``MoleDesktop-win64.zip`` (giải nén chạy ngay)
+          - **Windows SmartScreen:** Nếu lần đầu mở hiện cảnh báo *"Windows protected your PC"*, bấm **More info** -> **Run anyway**.
+
+          ### SHA-256 Checksums
+          ``````text
+          $checksums
+          ``````
+          "@
+          $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
+          [IO.File]::WriteAllText($notesFile, $notes, [Text.UTF8Encoding]::new($false))
+
+          $exists = $false
+          & gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) { $exists = $true }
+
+          if ($exists) {
+            gh release upload $tag `
+              dist\MoleDesktop-Setup.exe `
+              dist\MoleDesktop-win64.zip `
+              dist\checksums.txt `
+              --clobber
+            gh release edit $tag --title "Mole Desktop $tag" --notes-file $notesFile
+          } else {
+            gh release create $tag `
+              dist\MoleDesktop-Setup.exe `
+              dist\MoleDesktop-win64.zip `
+              dist\checksums.txt `
+              --title "Mole Desktop $tag" `
+              --notes-file $notesFile
+          }
